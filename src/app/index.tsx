@@ -15,6 +15,8 @@ import {
   Alert,
   AppState,
   Platform,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -50,9 +52,25 @@ import type {
   CapturedPhotoRecord,
   ManualControlsState,
 } from '@/types/camera';
-import { lutPresetToRgbaArray, MASTER_CAMERA_SKSL } from '@/utils/shaders';
+import {
+  APERTURE_STOPS,
+  clampManualExposureForDevice,
+  computeApertureOpticalParams,
+  computeFallbackExposureBias,
+  formatAperture,
+  formatFocusPosition,
+  formatShutterSpeed,
+  ISO_STOPS,
+  SHUTTER_STOPS,
+  stepInTable,
+} from '@/utils/manualExposure';
+import {
+  buildMasterShaderUniforms,
+  lutPresetToRgbaArray,
+  MASTER_CAMERA_SKSL,
+} from '@/utils/shaders';
 
-type BlueWheelMode = 'ev' | 'lut' | 'focus' | 'grain';
+type BlueWheelMode = 'ev' | 'shutter' | 'aperture' | 'iso' | 'focus' | 'wb' | 'lut' | 'grain';
 
 interface WorkletRenderParams {
   lutVersion: number;
@@ -61,6 +79,9 @@ interface WorkletRenderParams {
   lutIntensity: number;
   warmth: number;
   contrast: number;
+  exposureTrim: number;
+  apertureBlur: number;
+  vignetteStrength: number;
   grain: number;
   showPeaking: number;
   showZebras: number;
@@ -114,12 +135,15 @@ export default function CameraScreen() {
   const [rawSessionDisabled, setRawSessionDisabled] = useState(false);
   const [blueMode, setBlueMode] = useState<BlueWheelMode>('ev');
   const [hudToast, setHudToast] = useState<string | null>(null);
+  const [lutDrawerOpen, setLutDrawerOpen] = useState(false);
+  const [sessionTick, setSessionTick] = useState(0);
 
   const [manual, setManual] = useState<ManualControlsState>({
     isManual: false,
     exposureBias: 0,
     iso: 200,
     shutterSpeed: 1 / 125,
+    aperture: 1.8,
     focusPosition: 0.5,
     focusLocked: false,
     exposureLocked: false,
@@ -193,6 +217,9 @@ export default function CameraScreen() {
         lutIntensity: settings.lutIntensity,
         warmth: manual.warmthAdjust,
         contrast: manual.contrastAdjust,
+        exposureTrim: 0,
+        apertureBlur: 0,
+        vignetteStrength: 0,
         grain: settings.filmGrain,
         showPeaking: settings.focusPeaking ? 1 : 0,
         showZebras: settings.zebraStripes ? 1 : 0,
@@ -202,7 +229,12 @@ export default function CameraScreen() {
     [],
   );
 
-  // Sync LUT rgba bytes ONLY when activeLut changes
+  const { apertureEvDelta, apertureBlur, vignetteStrength } = useMemo(
+    () => computeApertureOpticalParams(manual.aperture, manual.isManual),
+    [manual.aperture, manual.isManual],
+  );
+
+  // Sync LUT rgba bytes & live GPU optical parameters to VisionCamera worklet
   const lastSyncedLutIdRef = useRef<string>('');
   useEffect(() => {
     const lutChanged = lastSyncedLutIdRef.current !== activeLut.id;
@@ -210,13 +242,29 @@ export default function CameraScreen() {
       lastSyncedLutIdRef.current = activeLut.id;
       lutVersionRef.current += 1;
     }
+
+    const ctrl = skiaCameraRef.current?.controller;
+    const hwSupportsExposureLock = Boolean(ctrl?.device?.supportsExposureLocking);
+    const wbWarmth = manual.wbLocked ? (manual.wbTemperature - 5500) / 3000 : 0;
+
+    // On devices without hardware ISO/shutter locking, drive exposureTrim from Shutter+ISO+Aperture stops
+    let gpuExposureTrim = manual.isManual ? apertureEvDelta * 0.65 : 0;
+    if (manual.isManual && manual.exposureLocked && !hwSupportsExposureLock) {
+      const isoEv = Math.log2(Math.max(25, manual.iso) / 200);
+      const shutterEv = Math.log2(Math.max(1 / 8000, manual.shutterSpeed) / (1 / 125));
+      gpuExposureTrim = (isoEv + shutterEv + apertureEvDelta) * 0.65;
+    }
+
     renderParamsSync.setBlocking({
       lutVersion: lutVersionRef.current,
       lutSize: activeLut.size,
       lutRgba: lutChanged ? lutRgbaCache : renderParamsSync.getBlocking().lutRgba,
       lutIntensity: settings.lutIntensity,
-      warmth: manual.warmthAdjust,
+      warmth: manual.warmthAdjust + wbWarmth * 0.45,
       contrast: manual.contrastAdjust,
+      exposureTrim: gpuExposureTrim,
+      apertureBlur,
+      vignetteStrength,
       grain: settings.filmGrain,
       showPeaking: settings.focusPeaking ? 1 : 0,
       showZebras: settings.zebraStripes ? 1 : 0,
@@ -225,29 +273,77 @@ export default function CameraScreen() {
   }, [
     activeLut.id,
     activeLut.size,
+    apertureBlur,
+    apertureEvDelta,
     lutRgbaCache,
     manual.contrastAdjust,
+    manual.exposureLocked,
+    manual.isManual,
+    manual.iso,
+    manual.shutterSpeed,
     manual.warmthAdjust,
+    manual.wbLocked,
+    manual.wbTemperature,
     renderParamsSync,
     settings.filmGrain,
     settings.focusPeaking,
     settings.lutIntensity,
     settings.showHistogram,
     settings.zebraStripes,
+    vignetteStrength,
   ]);
 
-  // Apply manual focus lock when user adjusts focus via blue wheel
+  // Apply real VisionCamera v5 hardware Focus, Shutter, ISO & White Balance locks
   useEffect(() => {
     const ctrl = skiaCameraRef.current?.controller;
-    if (!ctrl) return;
+    if (!ctrl || !ctrl.isConnected) return;
+
     if (!manual.isManual) {
       ctrl.resetFocus().catch(() => {});
+      if (ctrl.device.supportsExposureBias) {
+        ctrl.setExposureBias(0).catch(() => {});
+      }
       return;
     }
+
     if (manual.focusLocked && ctrl.device.supportsFocusLocking) {
-      ctrl.setFocusLocked(manual.focusPosition).catch(() => {});
+      ctrl.setFocusLocked(Math.max(0, Math.min(1, manual.focusPosition))).catch(() => {});
     }
-  }, [manual.focusLocked, manual.focusPosition, manual.isManual]);
+
+    if (manual.exposureLocked && ctrl.device.supportsExposureLocking) {
+      const clamped = clampManualExposureForDevice(manual.shutterSpeed, manual.iso, ctrl);
+      ctrl.setExposureLocked(clamped.duration, clamped.iso).catch(() => {});
+    } else if (ctrl.device.supportsExposureBias) {
+      const bias = manual.exposureLocked
+        ? computeFallbackExposureBias(
+            manual,
+            ctrl.device.minExposureBias,
+            ctrl.device.maxExposureBias,
+          )
+        : Math.max(
+            ctrl.device.minExposureBias,
+            Math.min(ctrl.device.maxExposureBias, manual.exposureBias),
+          );
+      ctrl.setExposureBias(bias).catch(() => {});
+    }
+
+    if (manual.wbLocked && ctrl.device.supportsWhiteBalanceLocking) {
+      try {
+        const gains = ctrl.convertWhiteBalanceTemperatureAndTintValues({
+          temperature: manual.wbTemperature,
+          tint: manual.wbTint,
+        });
+        ctrl.setWhiteBalanceLocked(gains).catch(() => {});
+      } catch {
+        // unsupported WB conversion range
+      }
+    }
+  }, [
+    manual,
+    isScreenFocused,
+    isAppActive,
+    sessionTick,
+  ]);
 
   const onFrame = useCallback(
     (
@@ -340,6 +436,8 @@ export default function CameraScreen() {
           canvas.drawImage(frameTexture, 0, 0);
           return;
         }
+        const fw = frameTexture.width();
+        const fh = frameTexture.height();
         const imageShader = frameTexture.makeShaderOptions(
           TileMode.Clamp,
           TileMode.Clamp,
@@ -353,22 +451,28 @@ export default function CameraScreen() {
           MipmapMode.None,
         );
         const shader = effect.makeShaderWithChildren(
-          [
-            params.lutSize,
-            params.lutIntensity,
-            params.warmth,
-            params.contrast,
-            params.grain,
-            seed,
-            params.showPeaking,
-            params.showZebras,
-            phase,
-          ],
+          buildMasterShaderUniforms({
+            lutSize: params.lutSize,
+            lutIntensity: params.lutIntensity,
+            warmth: params.warmth,
+            contrast: params.contrast,
+            exposureTrim: params.exposureTrim,
+            apertureBlur: params.apertureBlur,
+            vignetteStrength: params.vignetteStrength,
+            frameWidth: fw,
+            frameHeight: fh,
+            grainAmount: params.grain,
+            grainSeed: seed,
+            showPeaking: params.showPeaking,
+            showZebras: params.showZebras,
+            zebraPhase: phase,
+          }),
           [imageShader, lutShader],
         );
         const paint = Skia.Paint();
         paint.setShader(shader);
-        canvas.drawImage(frameTexture, 0, 0, paint);
+        // MUST use drawRect so Skia evaluates our RuntimeEffect shader instead of ignoring paint.getShader()
+        canvas.drawRect(Skia.XYWHRect(0, 0, fw, fh), paint);
       });
 
       frame.dispose();
@@ -520,16 +624,96 @@ export default function CameraScreen() {
     allLuts.findIndex((l) => l.id === activeLut.id),
   );
 
-  // Blue vertical wheel mapping
+  // Map the 3D Blue Vertical Gear Wheel cleanly to whichever Pro/Creative parameter is selected
   const blueConfig = useMemo(() => {
+    if (blueMode === 'shutter') {
+      const idx = SHUTTER_STOPS.indexOf(
+        stepInTable(SHUTTER_STOPS, manual.shutterSpeed, 0) as (typeof SHUTTER_STOPS)[number],
+      );
+      return {
+        value: idx >= 0 ? idx : 5,
+        min: 0,
+        max: SHUTTER_STOPS.length - 1,
+        step: 1,
+        onChange: (nextIdx: number) => {
+          const picked = SHUTTER_STOPS[Math.max(0, Math.min(SHUTTER_STOPS.length - 1, Math.round(nextIdx)))];
+          setManual((p) => ({
+            ...p,
+            isManual: true,
+            exposureLocked: true,
+            shutterSpeed: picked,
+          }));
+          showToast(`SHUTTER ${formatShutterSpeed(picked)}`);
+        },
+      };
+    }
+    if (blueMode === 'aperture') {
+      const idx = APERTURE_STOPS.indexOf(
+        stepInTable(APERTURE_STOPS, manual.aperture, 0) as (typeof APERTURE_STOPS)[number],
+      );
+      return {
+        value: idx >= 0 ? idx : 1,
+        min: 0,
+        max: APERTURE_STOPS.length - 1,
+        step: 1,
+        onChange: (nextIdx: number) => {
+          const picked = APERTURE_STOPS[Math.max(0, Math.min(APERTURE_STOPS.length - 1, Math.round(nextIdx)))];
+          setManual((p) => ({
+            ...p,
+            isManual: true,
+            aperture: picked,
+          }));
+          showToast(`APERTURE ${formatAperture(picked)}`);
+        },
+      };
+    }
+    if (blueMode === 'iso') {
+      const idx = ISO_STOPS.indexOf(
+        stepInTable(ISO_STOPS, manual.iso, 0) as (typeof ISO_STOPS)[number],
+      );
+      return {
+        value: idx >= 0 ? idx : 4,
+        min: 0,
+        max: ISO_STOPS.length - 1,
+        step: 1,
+        onChange: (nextIdx: number) => {
+          const picked = ISO_STOPS[Math.max(0, Math.min(ISO_STOPS.length - 1, Math.round(nextIdx)))];
+          setManual((p) => ({
+            ...p,
+            isManual: true,
+            exposureLocked: true,
+            iso: picked,
+          }));
+          showToast(`ISO ${picked}`);
+        },
+      };
+    }
+    if (blueMode === 'wb') {
+      return {
+        value: manual.wbTemperature,
+        min: 2500,
+        max: 8500,
+        step: 250,
+        onChange: (v: number) => {
+          const clamped = Math.max(2500, Math.min(8500, Math.round(v)));
+          setManual((p) => ({
+            ...p,
+            isManual: true,
+            wbLocked: true,
+            wbTemperature: clamped,
+          }));
+          showToast(`WB ${clamped}K`);
+        },
+      };
+    }
     if (blueMode === 'ev') {
       return {
         value: manual.exposureBias,
         min: device?.minExposureBias ?? -2,
         max: device?.maxExposureBias ?? 2,
-        step: 0.1,
+        step: 0.2,
         onChange: (v: number) => {
-          setManual((p) => ({ ...p, exposureBias: v }));
+          setManual((p) => ({ ...p, exposureLocked: false, exposureBias: v }));
           showToast(`EV ${v >= 0 ? '+' : ''}${v.toFixed(1)}`);
         },
       };
@@ -551,10 +735,15 @@ export default function CameraScreen() {
         value: manual.focusPosition,
         min: 0,
         max: 1,
-        step: 0.02,
+        step: 0.04,
         onChange: (v: number) => {
-          setManual((p) => ({ ...p, isManual: true, focusLocked: true, focusPosition: v }));
-          showToast(`FOCUS ${v.toFixed(2)}`);
+          setManual((p) => ({
+            ...p,
+            isManual: true,
+            focusLocked: true,
+            focusPosition: Math.max(0, Math.min(1, v)),
+          }));
+          showToast(`FOCUS ${formatFocusPosition(v)}`);
         },
       };
     }
@@ -573,8 +762,12 @@ export default function CameraScreen() {
     blueMode,
     device?.maxExposureBias,
     device?.minExposureBias,
+    manual.aperture,
     manual.exposureBias,
     manual.focusPosition,
+    manual.iso,
+    manual.shutterSpeed,
+    manual.wbTemperature,
     settings.filmGrain,
     settings.lutIntensity,
     showToast,
@@ -582,19 +775,54 @@ export default function CameraScreen() {
   ]);
 
   const cycleBlueWheelMode = useCallback(() => {
-    const order: BlueWheelMode[] = ['ev', 'lut', 'focus', 'grain'];
+    const order: BlueWheelMode[] = manual.isManual
+      ? ['shutter', 'aperture', 'iso', 'focus', 'ev', 'wb', 'lut', 'grain']
+      : ['ev', 'lut', 'focus', 'grain'];
     const labels: Record<BlueWheelMode, string> = {
-      ev: 'WHEEL: EXPOSURE (EV)',
-      lut: 'WHEEL: LUT INTENSITY',
+      shutter: 'WHEEL: SHUTTER SPEED',
+      aperture: 'WHEEL: APERTURE',
+      iso: 'WHEEL: ISO SENSITIVITY',
       focus: 'WHEEL: MANUAL FOCUS',
+      ev: 'WHEEL: EXPOSURE (EV)',
+      wb: 'WHEEL: WHITE BALANCE',
+      lut: 'WHEEL: LUT INTENSITY',
       grain: 'WHEEL: FILM GRAIN',
     };
-    const next = order[(order.indexOf(blueMode) + 1) % order.length];
+    const curIdx = order.indexOf(blueMode);
+    const next = order[(curIdx + 1) % order.length];
     haptics.buttonDown();
     soundEngine.playSwitch();
     setBlueMode(next);
     showToast(labels[next]);
-  }, [blueMode, showToast]);
+  }, [blueMode, manual.isManual, showToast]);
+
+  const stepActiveWheelParam = useCallback(
+    (dir: -1 | 1) => {
+      haptics.tick();
+      soundEngine.playDialTick();
+      const next = Math.max(
+        blueConfig.min,
+        Math.min(blueConfig.max, blueConfig.value + dir * blueConfig.step),
+      );
+      blueConfig.onChange(Number(next.toFixed(3)));
+    },
+    [blueConfig],
+  );
+
+  const selectManualPill = useCallback((mode: BlueWheelMode) => {
+    haptics.buttonDown();
+    soundEngine.playSwitch();
+    setBlueMode(mode);
+    if (mode === 'shutter' || mode === 'aperture' || mode === 'iso' || mode === 'focus' || mode === 'wb') {
+      setManual((p) => ({
+        ...p,
+        isManual: true,
+        focusLocked: mode === 'focus' ? true : p.focusLocked,
+        exposureLocked: mode === 'shutter' || mode === 'iso' ? true : p.exposureLocked,
+        wbLocked: mode === 'wb' ? true : p.wbLocked,
+      }));
+    }
+  }, []);
 
   const isRawSlideTop = settings.captureFormat !== 'graded_jpeg';
   const latestThumb = gallery[0]?.gradedUri;
@@ -640,9 +868,13 @@ export default function CameraScreen() {
               setManual((p) => ({
                 ...p,
                 isManual: next,
-                focusLocked: false,
+                focusLocked: next ? p.focusLocked : false,
+                exposureLocked: next ? true : false,
+                wbLocked: next ? p.wbLocked : false,
+                exposureBias: next ? p.exposureBias : 0,
               }));
-              showToast(next ? 'MANUAL MODE' : 'AUTO MODE');
+              setBlueMode(next ? 'shutter' : 'ev');
+              showToast(next ? 'MANUAL PRO MODE' : 'AUTO MODE');
             }}
             onLutIndexChange={(nextIdx) => {
               const picked = allLuts[nextIdx];
@@ -682,10 +914,13 @@ export default function CameraScreen() {
                   outputs={activeOutputs}
                   constraints={constraints}
                   zoom={zoom}
-                  exposure={manual.exposureBias}
+                  exposure={
+                    manual.isManual && manual.exposureLocked ? undefined : manual.exposureBias
+                  }
                   torchMode="off"
                   onFrame={onFrame}
                   warnIfRenderSkipped={false}
+                  onSessionConfigSelected={() => setSessionTick((t) => t + 1)}
                   onError={(err) => {
                     console.warn('Camera session error:', err);
                     if (!rawSessionDisabled) setRawSessionDisabled(true);
@@ -700,10 +935,71 @@ export default function CameraScreen() {
               <CompositionGrid mode={settings.gridMode} />
               <FocusReticle point={focusPoint} accentColor={skin.wheelHorizontal} />
 
-              {/* Optional minimal histogram (only visible when enabled in Studio) */}
-              {settings.showHistogram ? (
-                <View style={styles.histCorner} pointerEvents="none">
-                  <LiveHistogram bins={histogramBins} accentColor={skin.wheelHorizontal} />
+              {/* Interactive Top LUT Pill + Expandable Cinema/Polaroid Film Strip */}
+              <View style={styles.topHudOverlay}>
+                <Pressable
+                  onPress={() => {
+                    haptics.buttonDown();
+                    setLutDrawerOpen((prev) => !prev);
+                  }}
+                  style={styles.lutBadgePill}
+                >
+                  <View style={[styles.lutBadgeTag, { backgroundColor: skin.wheelHorizontal }]}>
+                    <Text style={styles.lutBadgeTagText}>{activeLut.badge}</Text>
+                  </View>
+                  <Text style={styles.lutBadgeName} numberOfLines={1}>
+                    {activeLut.name} • {Math.round(settings.lutIntensity * 100)}% {lutDrawerOpen ? '▴' : '▾'}
+                  </Text>
+                </Pressable>
+
+                {settings.showHistogram ? (
+                  <View style={styles.histCorner} pointerEvents="none">
+                    <LiveHistogram bins={histogramBins} accentColor={skin.wheelHorizontal} />
+                  </View>
+                ) : null}
+              </View>
+
+              {lutDrawerOpen ? (
+                <View style={styles.lutDrawerWrap}>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.lutDrawerList}
+                  >
+                    {allLuts.map((lut) => {
+                      const selected = lut.id === activeLut.id;
+                      return (
+                        <Pressable
+                          key={lut.id}
+                          onPress={() => {
+                            haptics.tick();
+                            soundEngine.playDialTick();
+                            updateSettings({ activeLutId: lut.id });
+                            showToast(`${lut.name.toUpperCase()} • ${Math.round(settings.lutIntensity * 100)}%`);
+                          }}
+                          style={[
+                            styles.lutChip,
+                            selected && {
+                              borderColor: skin.wheelHorizontal,
+                              backgroundColor: 'rgba(255, 200, 10, 0.22)',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.lutChipBadge,
+                              { color: selected ? skin.wheelHorizontal : '#A1A1AA' },
+                            ]}
+                          >
+                            {lut.badge}
+                          </Text>
+                          <Text style={styles.lutChipName} numberOfLines={1}>
+                            {lut.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
                 </View>
               ) : null}
 
@@ -711,6 +1007,130 @@ export default function CameraScreen() {
               {hudToast ? (
                 <View style={styles.toastPill} pointerEvents="none">
                   <Text style={styles.toastText}>{hudToast}</Text>
+                </View>
+              ) : null}
+
+              {/* Pro Manual Mode Controls Bar (Shutter, Aperture, ISO, Focus, EV, WB, LUT%) */}
+              {manual.isManual ? (
+                <View style={styles.manualDock}>
+                  <View style={styles.manualStepperRow}>
+                    <Pressable
+                      onPress={() => stepActiveWheelParam(-1)}
+                      style={styles.stepperBtn}
+                    >
+                      <Text style={styles.stepperBtnText}>−</Text>
+                    </Pressable>
+                    <Text style={[styles.stepperActiveLabel, { color: skin.wheelHorizontal }]}>
+                      {blueMode === 'shutter' && `SHUTTER  ${formatShutterSpeed(manual.shutterSpeed)}`}
+                      {blueMode === 'aperture' && `APERTURE  ${formatAperture(manual.aperture)}`}
+                      {blueMode === 'iso' && `ISO  ${manual.iso}`}
+                      {blueMode === 'focus' && `FOCUS  ${formatFocusPosition(manual.focusPosition)}`}
+                      {blueMode === 'ev' && `EV  ${manual.exposureBias >= 0 ? '+' : ''}${manual.exposureBias.toFixed(1)}`}
+                      {blueMode === 'wb' && `TEMP  ${manual.wbTemperature}K`}
+                      {blueMode === 'lut' && `LUT  ${Math.round(settings.lutIntensity * 100)}%`}
+                      {blueMode === 'grain' && `GRAIN  ${Math.round(settings.filmGrain * 100)}%`}
+                    </Text>
+                    <Pressable
+                      onPress={() => stepActiveWheelParam(1)}
+                      style={styles.stepperBtn}
+                    >
+                      <Text style={styles.stepperBtnText}>+</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={() => {
+                        haptics.switchSnap();
+                        soundEngine.playSwitch();
+                        setManual((p) => ({
+                          ...p,
+                          isManual: false,
+                          exposureLocked: false,
+                          focusLocked: false,
+                          wbLocked: false,
+                          exposureBias: 0,
+                          shutterSpeed: 1 / 125,
+                          aperture: 1.8,
+                          iso: 200,
+                          wbTemperature: 5500,
+                        }));
+                        setBlueMode('ev');
+                        showToast('ALL RESET TO AUTO');
+                      }}
+                      style={styles.autoResetBtn}
+                    >
+                      <Text style={styles.autoResetText}>AUTO</Text>
+                    </Pressable>
+                  </View>
+
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.manualPillsRow}
+                  >
+                    {(
+                      [
+                        {
+                          key: 'shutter',
+                          label: 'SS',
+                          val: formatShutterSpeed(manual.shutterSpeed),
+                        },
+                        {
+                          key: 'aperture',
+                          label: 'AP',
+                          val: formatAperture(manual.aperture),
+                        },
+                        {
+                          key: 'iso',
+                          label: 'ISO',
+                          val: `${manual.iso}`,
+                        },
+                        {
+                          key: 'focus',
+                          label: 'MF',
+                          val: manual.focusLocked ? formatFocusPosition(manual.focusPosition) : 'AF',
+                        },
+                        {
+                          key: 'ev',
+                          label: 'EV',
+                          val: `${manual.exposureBias >= 0 ? '+' : ''}${manual.exposureBias.toFixed(1)}`,
+                        },
+                        {
+                          key: 'wb',
+                          label: 'WB',
+                          val: manual.wbLocked ? `${manual.wbTemperature}K` : 'AWB',
+                        },
+                        {
+                          key: 'lut',
+                          label: 'LUT',
+                          val: `${Math.round(settings.lutIntensity * 100)}%`,
+                        },
+                      ] as const
+                    ).map((item) => {
+                      const active = blueMode === item.key;
+                      return (
+                        <Pressable
+                          key={item.key}
+                          onPress={() => selectManualPill(item.key)}
+                          style={[
+                            styles.manualPill,
+                            active && {
+                              borderColor: skin.wheelHorizontal,
+                              backgroundColor: 'rgba(255, 200, 10, 0.22)',
+                            },
+                          ]}
+                        >
+                          <Text style={styles.manualPillLabel}>{item.label}</Text>
+                          <Text
+                            style={[
+                              styles.manualPillVal,
+                              active && { color: skin.wheelHorizontal },
+                            ]}
+                          >
+                            {item.val}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
                 </View>
               ) : null}
             </View>
@@ -829,27 +1249,174 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   histCorner: {
+    opacity: 0.9,
+  },
+  topHudOverlay: {
     position: 'absolute',
     top: 10,
+    left: 10,
     right: 10,
-    opacity: 0.88,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  lutBadgePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(10, 12, 16, 0.78)',
+    borderRadius: 999,
+    paddingRight: 10,
+    paddingLeft: 4,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    maxWidth: 210,
+  },
+  lutBadgeTag: {
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  lutBadgeTagText: {
+    color: '#0D0E12',
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+  },
+  lutBadgeName: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  lutDrawerWrap: {
+    position: 'absolute',
+    top: 44,
+    left: 0,
+    right: 0,
+    paddingVertical: 4,
+  },
+  lutDrawerList: {
+    paddingHorizontal: 10,
+    gap: 6,
+  },
+  lutChip: {
+    backgroundColor: 'rgba(10, 12, 16, 0.86)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    minWidth: 74,
+  },
+  lutChipBadge: {
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  lutChipName: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '700',
+    marginTop: 1,
   },
   toastPill: {
     position: 'absolute',
-    bottom: 14,
+    top: 46,
     alignSelf: 'center',
-    backgroundColor: 'rgba(10, 11, 14, 0.78)',
+    backgroundColor: 'rgba(10, 11, 14, 0.82)',
     paddingHorizontal: 14,
     paddingVertical: 6,
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.18)',
+    borderColor: 'rgba(255,255,255,0.2)',
   },
   toastText: {
     color: '#FFFFFF',
     fontSize: 11,
     fontWeight: '900',
     letterSpacing: 1,
+  },
+  manualDock: {
+    position: 'absolute',
+    bottom: 8,
+    left: 8,
+    right: 8,
+    backgroundColor: 'rgba(10, 12, 16, 0.84)',
+    borderRadius: 14,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.14)',
+    gap: 6,
+  },
+  manualStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  stepperBtn: {
+    width: 30,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperBtnText: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '900',
+    lineHeight: 18,
+  },
+  stepperActiveLabel: {
+    flex: 1,
+    textAlign: 'center',
+    fontSize: 11,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  autoResetBtn: {
+    paddingHorizontal: 9,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: 'rgba(201, 42, 55, 0.88)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  autoResetText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.8,
+  },
+  manualPillsRow: {
+    gap: 6,
+  },
+  manualPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    minWidth: 50,
+  },
+  manualPillLabel: {
+    color: '#9CA3AF',
+    fontSize: 8,
+    fontWeight: '900',
+    letterSpacing: 0.7,
+  },
+  manualPillVal: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '800',
+    marginTop: 1,
   },
   bottomDeck: {
     width: '100%',

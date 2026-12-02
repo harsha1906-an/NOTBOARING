@@ -1,8 +1,26 @@
 import { Skia, type SkRuntimeEffect } from '@shopify/react-native-skia';
 import type { LutPreset } from '@/types/camera';
 
+export interface MasterShaderUniformInput {
+  lutSize: number;
+  lutIntensity: number;
+  warmth: number;
+  contrast: number;
+  exposureTrim: number;
+  apertureBlur: number;
+  vignetteStrength: number;
+  frameWidth: number;
+  frameHeight: number;
+  grainAmount: number;
+  grainSeed: number;
+  showPeaking: number;
+  showZebras: number;
+  zebraPhase: number;
+}
+
 /**
- * Pure SkSL shader (avoids GLSL `mod()` in favor of `x - y * floor(x / y)` for universal Skia compatibility).
+ * Pure SkSL shader compatible with Skia RuntimeEffect across iOS Metal & Android OpenGL/Vulkan.
+ * Must be drawn via `canvas.drawRect(...)` so Skia evaluates the shader (note: `canvas.drawImage(..., paint)` ignores shaders in Skia).
  */
 export const MASTER_CAMERA_SKSL = `
 uniform shader src;
@@ -11,6 +29,11 @@ uniform float lutSize;
 uniform float lutIntensity;
 uniform float warmth;
 uniform float contrast;
+uniform float exposureTrim;
+uniform float apertureBlur;
+uniform float vignetteStrength;
+uniform float frameWidth;
+uniform float frameHeight;
 uniform float grainAmount;
 uniform float grainSeed;
 uniform float showPeaking;
@@ -46,22 +69,61 @@ float3 sampleLut3D(float3 color) {
 
 half4 main(float2 xy) {
   half4 orig = src.eval(xy);
-  float3 rgb = clamp(float3(orig.rgb), 0.0, 1.0);
+  float3 rgb = orig.a > 0.001
+    ? clamp(float3(orig.rgb) / float(orig.a), 0.0, 1.0)
+    : float3(0.0);
 
-  if (abs(warmth) > 0.001) {
-    rgb.r = clamp(rgb.r + warmth * 0.10, 0.0, 1.0);
-    rgb.b = clamp(rgb.b - warmth * 0.10, 0.0, 1.0);
+  // Subtle wide-aperture peripheral softness outside the center sharp zone
+  if (apertureBlur > 0.01 && frameWidth > 1.0 && frameHeight > 1.0) {
+    float2 uv = float2(xy.x / frameWidth, xy.y / frameHeight) - 0.5;
+    float rDist = length(uv);
+    float edgeMask = smoothstep(0.18, 0.56, rDist) * apertureBlur;
+    if (edgeMask > 0.01) {
+      float rad = 2.5 + edgeMask * 4.5;
+      float3 bSum = rgb;
+      bSum += clamp(float3(src.eval(xy + float2(rad, 0.0)).rgb), 0.0, 1.0);
+      bSum += clamp(float3(src.eval(xy + float2(-rad, 0.0)).rgb), 0.0, 1.0);
+      bSum += clamp(float3(src.eval(xy + float2(0.0, rad)).rgb), 0.0, 1.0);
+      bSum += clamp(float3(src.eval(xy + float2(0.0, -rad)).rgb), 0.0, 1.0);
+      rgb = mix(rgb, bSum * 0.2, edgeMask * 0.72);
+    }
   }
+
+  // Exposure stop trim with smooth filmic highlight shoulder
+  if (abs(exposureTrim) > 0.005) {
+    float gain = exp2(clamp(exposureTrim, -2.5, 2.0));
+    float3 gained = rgb * gain;
+    float3 softKnee = gained / (1.0 + max(float3(0.0), gained - 0.72) * 0.48);
+    rgb = clamp(softKnee, 0.0, 1.0);
+  }
+
+  // White-balance / GPU warmth trim
+  if (abs(warmth) > 0.001) {
+    rgb.r = clamp(rgb.r + warmth * 0.14, 0.0, 1.0);
+    rgb.b = clamp(rgb.b - warmth * 0.14, 0.0, 1.0);
+  }
+
+  // Contrast curve
   if (abs(contrast) > 0.001) {
     float cFactor = 1.0 + contrast * 0.45;
     rgb = clamp((rgb - 0.5) * cFactor + 0.5, 0.0, 1.0);
   }
 
+  // 3D LUT Color Grading
   if (lutIntensity > 0.001) {
     float3 graded = sampleLut3D(rgb);
     rgb = mix(rgb, graded, clamp(lutIntensity, 0.0, 1.0));
   }
 
+  // Optical lens vignette when shooting wide-open
+  if (vignetteStrength > 0.005 && frameWidth > 1.0 && frameHeight > 1.0) {
+    float2 uv = float2(xy.x / frameWidth, xy.y / frameHeight) - 0.5;
+    float vDist = length(uv);
+    float vig = 1.0 - smoothstep(0.32, 0.78, vDist) * vignetteStrength;
+    rgb *= vig;
+  }
+
+  // Organic midtone-weighted film grain
   if (grainAmount > 0.001) {
     float lum = lumaOf(rgb);
     float midWeight = 0.35 + 2.6 * lum * (1.0 - lum);
@@ -69,6 +131,7 @@ half4 main(float2 xy) {
     rgb = clamp(rgb + noise * grainAmount * 0.16 * midWeight, 0.0, 1.0);
   }
 
+  // Focus Peaking overlay (preview only)
   if (showPeaking > 0.5) {
     float lL = lumaOf(float3(src.eval(xy + float2(-2.0, 0.0)).rgb));
     float lR = lumaOf(float3(src.eval(xy + float2(2.0, 0.0)).rgb));
@@ -81,6 +144,7 @@ half4 main(float2 xy) {
     }
   }
 
+  // Clipping Zebra overlay (preview only)
   if (showZebras > 0.5) {
     float lumOut = lumaOf(rgb);
     if (lumOut > 0.94) {
@@ -92,9 +156,29 @@ half4 main(float2 xy) {
     }
   }
 
-  return half4(half3(rgb), orig.a);
+  return half4(half3(rgb * float(orig.a)), orig.a);
 }
 `;
+
+export function buildMasterShaderUniforms(u: MasterShaderUniformInput): number[] {
+  'worklet';
+  return [
+    u.lutSize,
+    u.lutIntensity,
+    u.warmth,
+    u.contrast,
+    u.exposureTrim,
+    u.apertureBlur,
+    u.vignetteStrength,
+    u.frameWidth,
+    u.frameHeight,
+    u.grainAmount,
+    u.grainSeed,
+    u.showPeaking,
+    u.showZebras,
+    u.zebraPhase,
+  ];
+}
 
 let cachedEffect: SkRuntimeEffect | null = null;
 

@@ -138,6 +138,18 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
   });
 
   useEffect(() => {
+    const engine = topEngines.get(deckId);
+    if (!engine || engine.props.lutCount <= 0) return;
+    const count = engine.props.lutCount;
+    const currentWrapped = ((engine.sim.lastDetentIdx % count) + count) % count;
+    if (!engine.sim.dragging && currentWrapped !== props.lutIndex) {
+      engine.sim.lastDetentIdx = props.lutIndex;
+      engine.sim.angle = props.lutIndex * STEP_RAD;
+      engine.sim.velocity = 0;
+    }
+  }, [deckId, props.lutIndex]);
+
+  useEffect(() => {
     return () => {
       const engine = topEngines.get(deckId);
       if (engine) {

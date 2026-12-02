@@ -15,7 +15,8 @@ import type {
   LutPreset,
   ManualControlsState,
 } from '@/types/camera';
-import { getMasterCameraEffect } from '@/utils/shaders';
+import { computeApertureOpticalParams } from '@/utils/manualExposure';
+import { buildMasterShaderUniforms, getMasterCameraEffect } from '@/utils/shaders';
 import { getPhotosDir } from './storage';
 
 export interface CaptureParams {
@@ -65,18 +66,29 @@ function renderGradedJpegBytes(
     MipmapMode.None,
   );
 
+  const { apertureEvDelta, apertureBlur, vignetteStrength } = computeApertureOpticalParams(
+    manual.aperture,
+    manual.isManual,
+  );
+  const wbWarmth = (manual.wbTemperature - 5500) / 3000;
+
   const shader = effect.makeShaderWithChildren(
-    [
-      lut.size,
-      settings.lutIntensity,
-      manual.warmthAdjust,
-      manual.contrastAdjust,
-      settings.filmGrain,
-      (Date.now() % 1000) / 1000,
-      0, // showPeaking OFF for export
-      0, // showZebras OFF for export
-      0,
-    ],
+    buildMasterShaderUniforms({
+      lutSize: lut.size,
+      lutIntensity: settings.lutIntensity,
+      warmth: manual.warmthAdjust + wbWarmth * 0.45,
+      contrast: manual.contrastAdjust,
+      exposureTrim: manual.isManual ? apertureEvDelta * 0.65 : 0,
+      apertureBlur,
+      vignetteStrength,
+      frameWidth: width,
+      frameHeight: height,
+      grainAmount: settings.filmGrain,
+      grainSeed: (Date.now() % 1000) / 1000,
+      showPeaking: 0,
+      showZebras: 0,
+      zebraPhase: 0,
+    }),
     [srcShader, lutShader],
   );
 
@@ -222,6 +234,7 @@ export async function captureAndProcessPhoto(params: CaptureParams): Promise<Cap
     captureFormat: rawDngUri ? settings.captureFormat : 'graded_jpeg',
     iso: manual.isManual ? Math.round(manual.iso) : undefined,
     shutterSpeed: manual.isManual ? manual.shutterSpeed : undefined,
+    aperture: manual.isManual ? manual.aperture : undefined,
     exposureBias: manual.exposureBias,
     lensLabel,
     cameraPosition,

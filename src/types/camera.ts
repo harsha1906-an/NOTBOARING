@@ -64,6 +64,7 @@ export interface ManualControlsState {
   exposureBias: number;
   iso: number;
   shutterSpeed: number; // seconds, e.g. 1/125 = 0.008
+  aperture: number; // f-stop, e.g. 1.8, 2.8, 4.0, 8.0
   focusPosition: number; // 0.0 (macro) .. 1.0 (infinity)
   focusLocked: boolean;
   exposureLocked: boolean;
@@ -104,6 +105,7 @@ export interface CapturedPhotoRecord {
   captureFormat: CaptureFormat;
   iso?: number;
   shutterSpeed?: number;
+  aperture?: number;
   exposureBias?: number;
   lensLabel: string;
   cameraPosition: 'back' | 'front';

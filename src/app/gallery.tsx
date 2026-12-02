@@ -174,7 +174,8 @@ export default function GalleryScreen() {
                     </View>
                     <Text style={[styles.metaRow, { color: skin.textMuted }]}>
                       {selected.width}×{selected.height} • {selected.lensLabel} •{' '}
-                      {selected.cameraPosition.toUpperCase()} •{' '}
+                      {selected.cameraPosition.toUpperCase()}
+                      {selected.aperture ? ` • f/${selected.aperture.toFixed(1)}` : ''} •{' '}
                       {selected.iso ? `ISO ${selected.iso}` : 'AUTO ISO'} •{' '}
                       {formatShutter(selected.shutterSpeed)}
                     </Text>

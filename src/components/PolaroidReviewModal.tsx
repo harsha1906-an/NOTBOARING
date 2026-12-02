@@ -64,7 +64,9 @@ export function PolaroidReviewModal({
           <View style={styles.captionBlock}>
             <Text style={styles.captionTitle}>{record.lutName}</Text>
             <Text style={styles.captionMeta}>
-              {record.lensLabel} • {record.iso ? `ISO ${record.iso}` : 'AUTO ISO'} •{' '}
+              {record.lensLabel}
+              {record.aperture ? ` • f/${record.aperture.toFixed(1)}` : ''} •{' '}
+              {record.iso ? `ISO ${record.iso}` : 'AUTO ISO'} •{' '}
               {formatShutter(record.shutterSpeed)}
             </Text>
           </View>
