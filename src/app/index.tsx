@@ -92,6 +92,8 @@ interface WorkletRenderParams {
   showHist: number;
 }
 
+const lutRgbaModuleCache = new Map<string, number[]>();
+
 const INITIAL_HISTOGRAM = new Array(24).fill(0.15);
 
 export default function CameraScreen() {
@@ -207,10 +209,13 @@ export default function CameraScreen() {
   }, [device?.supportsPhotoHDR, settings.hdrLevel]);
 
   // Cross-runtime Synchronizable for VisionCamera Worklet (avoids Reanimated SharedValue SkImage issues)
-  const lutRgbaCache = useMemo(
-    () => lutPresetToRgbaArray(activeLut),
-    [activeLut],
-  );
+  const lutRgbaCache = useMemo(() => {
+    const cached = lutRgbaModuleCache.get(activeLut.id);
+    if (cached) return cached;
+    const built = lutPresetToRgbaArray(activeLut);
+    lutRgbaModuleCache.set(activeLut.id, built);
+    return built;
+  }, [activeLut]);
 
   const lutVersionRef = useRef(0);
   const renderParamsSync = useMemo(
@@ -392,9 +397,10 @@ export default function CameraScreen() {
 
         // Update 3D LUT strip SkImage safely only after replacement succeeds
         if (g.__nbCamLutVersion !== params.lutVersion && params.lutRgba.length > 0) {
+          let skData: ReturnType<typeof Skia.Data.fromBytes> | null = null;
           try {
             const bytes = new Uint8Array(params.lutRgba);
-            const skData = Skia.Data.fromBytes(bytes);
+            skData = Skia.Data.fromBytes(bytes);
             const img = Skia.Image.MakeImage(
               {
                 width: params.lutSize * params.lutSize,
@@ -413,17 +419,21 @@ export default function CameraScreen() {
             }
           } catch {
             // keep previous LUT texture if transient allocation fails
+          } finally {
+            skData?.dispose();
           }
         }
 
-        // Sample luminance histogram lightly every 20th frame
-        if (params.showHist > 0.5 && idx % 20 === 0 && frame.hasPixelBuffer) {
+        // Sample luminance histogram lightly every 20th frame with strict FramePlane disposal
+        if (params.showHist > 0.5 && idx % 20 === 0 && frame.isValid && frame.hasPixelBuffer) {
+          const planesToDispose: { dispose?: () => void }[] = [];
           try {
             let bytes: Uint8Array | null = null;
             let stride = 1;
             if (frame.isPlanar) {
               const planes = frame.getPlanes();
-              if (planes.length > 0) {
+              for (const pl of planes) planesToDispose.push(pl);
+              if (planes.length > 0 && planes[0].isValid) {
                 bytes = new Uint8Array(planes[0].getPixelBuffer());
                 stride = 1;
               }
@@ -448,10 +458,19 @@ export default function CameraScreen() {
               for (let b = 0; b < 24; b++) {
                 bins[b] /= maxBin;
               }
+              bytes = null;
               scheduleOnRN(setHistogramBins, bins);
             }
           } catch {
             // ignore non-CPU frames
+          } finally {
+            for (const pl of planesToDispose) {
+              try {
+                pl.dispose?.();
+              } catch {
+                // ignore
+              }
+            }
           }
         }
 
@@ -507,6 +526,7 @@ export default function CameraScreen() {
             // MUST use drawRect so Skia evaluates our RuntimeEffect shader instead of ignoring paint.getShader()
             canvas.drawRect(Skia.XYWHRect(0, 0, fw, fh), cachedPaint);
           } finally {
+            cachedPaint.setShader(null);
             shader?.dispose();
             lutShader?.dispose();
             imageShader?.dispose();
@@ -528,7 +548,7 @@ export default function CameraScreen() {
     const minZ = device?.minZoom ?? 1;
     const maxZ = device?.maxZoom ?? 8;
     const candidates = [
-      { label: '.5', value: minZ < 0.9 ? minZ : 0.5 },
+      { label: '0.5', value: minZ < 0.9 ? minZ : 0.5 },
       { label: '1', value: 1 },
       { label: '2', value: 2 },
       { label: maxZ >= 8 ? '8' : '5', value: maxZ >= 8 ? 8 : Math.min(5, maxZ) },
@@ -1207,9 +1227,12 @@ export default function CameraScreen() {
             skin={skin}
             isActive={isScreenFocused && isAppActive}
             zoomLabel={zoomStops[currentZoomIndex]?.label ?? '1'}
+            zoomIndex={currentZoomIndex}
+            zoomCount={zoomStops.length}
             latestThumb={latestThumb}
             isCapturing={isCapturing}
             countdown={countdown}
+            blueKey={blueMode}
             blueValue={blueConfig.value}
             blueMin={blueConfig.min}
             blueMax={blueConfig.max}

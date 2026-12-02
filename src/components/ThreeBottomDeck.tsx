@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import * as THREE from 'three';
-import { useChassisLight } from '@/components/DynamicLightingChassis';
+import { getChassisLightSnapshot } from '@/components/DynamicLightingChassis';
 import { haptics } from '@/services/haptics';
 import { soundEngine } from '@/services/soundEngine';
 import type { CameraSkin } from '@/types/camera';
@@ -25,21 +25,33 @@ import {
 const DRUM_LABELS = ['0.5', '1', '2', '5', '8'];
 const TEETH = 28;
 const WHEEL_STEP_RAD = (Math.PI * 2) / TEETH;
+const MAX_WHEEL_VEL_RAD = WHEEL_STEP_RAD * 0.72;
 const PLATE_W = 6.95;
 const PLATE_H = 3.12;
 
 function getDrumAngleForLabel(label: string): number {
-  const idx = Math.max(0, DRUM_LABELS.indexOf(label));
+  const norm = label === '.5' ? '0.5' : label;
+  const idx = Math.max(0, DRUM_LABELS.indexOf(norm));
   return ((idx + 0.5) / DRUM_LABELS.length) * Math.PI * 2;
+}
+
+function getBlueStepIndex(val: number, min: number, max: number, step: number): number {
+  const safeStep = Math.max(0.0001, step);
+  const maxIdx = Math.max(0, Math.round((max - min) / safeStep));
+  const rawIdx = Math.round((val - min) / safeStep);
+  return Math.max(0, Math.min(maxIdx, rawIdx));
 }
 
 interface ThreeBottomDeckProps {
   skin: CameraSkin;
   isActive: boolean;
   zoomLabel: string;
+  zoomIndex: number;
+  zoomCount: number;
   latestThumb?: string;
   isCapturing: boolean;
   countdown: number | null;
+  blueKey: string;
   blueValue: number;
   blueMin: number;
   blueMax: number;
@@ -62,12 +74,14 @@ interface BottomDeckEngine {
     wheelAngle: number;
     wheelVelocity: number;
     draggingWheel: boolean;
+    atStopBoundary: boolean;
     needsSettle: boolean;
-    lastWheelDetent: number;
+    lastWheelStep: number;
     drumAngle: number;
     drumTargetAngle: number;
     drumDragAccum: number;
     draggingDrum: boolean;
+    atDrumBoundary: boolean;
     lastPanY: number;
     shutterPress: number;
   };
@@ -127,7 +141,6 @@ function hitTestBottomDeck(
 export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
   const { skin, zoomLabel, latestThumb, countdown } = props;
   const deckId = useId();
-  const lightVecSV = useChassisLight();
   const [layoutSize, setLayoutSize] = useState({ width: 360, height: 146 });
   const [galleryRect, setGalleryRect] = useState<{ left: number; top: number; size: number } | null>(
     null,
@@ -137,21 +150,29 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
     let engine = bottomEngines.get(deckId);
     if (!engine) {
       const initAngle = getDrumAngleForLabel(props.zoomLabel);
+      const initStep = getBlueStepIndex(
+        props.blueValue,
+        props.blueMin,
+        props.blueMax,
+        props.blueStep,
+      );
       engine = {
         props,
         layoutSize,
         mounted: true,
         rafId: null,
         sim: {
-          wheelAngle: 0,
+          wheelAngle: -initStep * WHEEL_STEP_RAD,
           wheelVelocity: 0,
           draggingWheel: false,
+          atStopBoundary: false,
           needsSettle: false,
-          lastWheelDetent: 0,
+          lastWheelStep: initStep,
           drumAngle: initAngle,
           drumTargetAngle: initAngle,
           drumDragAccum: 0,
           draggingDrum: false,
+          atDrumBoundary: false,
           lastPanY: 0,
           shutterPress: 0,
         },
@@ -163,6 +184,34 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
       engine.layoutSize = layoutSize;
     }
   });
+
+  // Reset blue wheel mechanical position cleanly when mode or range changes
+  useEffect(() => {
+    const engine = bottomEngines.get(deckId);
+    if (!engine) return;
+    const curVal = engine.props.blueValue;
+    const stepIdx = getBlueStepIndex(curVal, props.blueMin, props.blueMax, props.blueStep);
+    engine.sim.lastWheelStep = stepIdx;
+    engine.sim.wheelAngle = -stepIdx * WHEEL_STEP_RAD;
+    engine.sim.wheelVelocity = 0;
+    engine.sim.atStopBoundary = false;
+  }, [deckId, props.blueKey, props.blueMin, props.blueMax, props.blueStep]);
+
+  // Sync external stepper taps without fighting coasting inertia
+  useEffect(() => {
+    const engine = bottomEngines.get(deckId);
+    if (!engine) return;
+    const stepIdx = getBlueStepIndex(props.blueValue, props.blueMin, props.blueMax, props.blueStep);
+    if (
+      !engine.sim.draggingWheel &&
+      Math.abs(engine.sim.wheelVelocity) < 0.002 &&
+      engine.sim.lastWheelStep !== stepIdx
+    ) {
+      engine.sim.lastWheelStep = stepIdx;
+      engine.sim.wheelAngle = -stepIdx * WHEEL_STEP_RAD;
+      engine.sim.atStopBoundary = false;
+    }
+  }, [deckId, props.blueValue, props.blueMin, props.blueMax, props.blueStep]);
 
   const updateGalleryOverlayRect = useCallback(
     (camera: THREE.PerspectiveCamera, width: number, height: number) => {
@@ -237,14 +286,16 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
     refs.shutterBodyMat.color.set(skin.shutterCore);
     refs.shutterBodyMat.needsUpdate = true;
 
-    refs.shutterTex.dispose();
-    refs.drumTex.dispose();
+    const prevShutter = refs.shutterTex;
+    const prevDrum = refs.drumTex;
     refs.shutterTex = createCircleCapTexture('plus', skin.shutterCore);
     refs.drumTex = createDrumLabelTexture(skin.accent);
     refs.shutterTopMat.map = refs.shutterTex;
     refs.shutterTopMat.needsUpdate = true;
     refs.drumMat.map = refs.drumTex;
     refs.drumMat.needsUpdate = true;
+    prevShutter.dispose();
+    prevDrum.dispose();
   }, [deckId, skin]);
 
   useEffect(() => {
@@ -421,38 +472,61 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
 
         const sim = curEngine.sim;
         const p = curEngine.props;
+        const safeStep = Math.max(0.0001, p.blueStep);
+        const maxSteps = Math.max(0, Math.round((p.blueMax - p.blueMin) / safeStep));
+        const minWheelAngle = -maxSteps * WHEEL_STEP_RAD;
+        const maxWheelAngle = 0;
 
         if (!sim.draggingWheel) {
-          sim.wheelAngle += sim.wheelVelocity;
-          sim.wheelVelocity *= 0.92;
-
-          if (Math.abs(sim.wheelVelocity) < 0.14) {
-            const targetAngle = Math.round(sim.wheelAngle / WHEEL_STEP_RAD) * WHEEL_STEP_RAD;
-            const diff = targetAngle - sim.wheelAngle;
-            sim.wheelVelocity += diff * 0.15;
-            sim.wheelVelocity *= 0.78;
-            if (sim.needsSettle && Math.abs(diff) < 0.004 && Math.abs(sim.wheelVelocity) < 0.004) {
-              sim.needsSettle = false;
-              haptics.lightImpact();
+          let next = sim.wheelAngle + sim.wheelVelocity;
+          if (next >= maxWheelAngle) {
+            if (sim.wheelVelocity > 0.02 && !sim.atStopBoundary) {
+              sim.atStopBoundary = true;
+              haptics.boundaryBump();
+              soundEngine.playBoundaryThud();
+            }
+            next = maxWheelAngle;
+            sim.wheelVelocity = 0;
+          } else if (next <= minWheelAngle) {
+            if (sim.wheelVelocity < -0.02 && !sim.atStopBoundary) {
+              sim.atStopBoundary = true;
+              haptics.boundaryBump();
+              soundEngine.playBoundaryThud();
+            }
+            next = minWheelAngle;
+            sim.wheelVelocity = 0;
+          } else {
+            sim.atStopBoundary = false;
+            sim.wheelVelocity *= 0.9;
+            if (Math.abs(sim.wheelVelocity) < 0.12) {
+              const targetAngle = Math.max(
+                minWheelAngle,
+                Math.min(maxWheelAngle, Math.round(next / WHEEL_STEP_RAD) * WHEEL_STEP_RAD),
+              );
+              const diff = targetAngle - next;
+              sim.wheelVelocity += diff * 0.16;
+              sim.wheelVelocity *= 0.78;
+              if (sim.needsSettle && Math.abs(diff) < 0.004 && Math.abs(sim.wheelVelocity) < 0.004) {
+                sim.needsSettle = false;
+                next = targetAngle;
+                sim.wheelVelocity = 0;
+                haptics.lightImpact();
+              }
             }
           }
+          sim.wheelAngle = next;
         }
 
-        const currentDetent = Math.round(sim.wheelAngle / WHEEL_STEP_RAD);
-        if (currentDetent !== sim.lastWheelDetent) {
-          const stepDiff = currentDetent - sim.lastWheelDetent;
-          sim.lastWheelDetent = currentDetent;
+        const currentStep = Math.max(
+          0,
+          Math.min(maxSteps, Math.round(-sim.wheelAngle / WHEEL_STEP_RAD)),
+        );
+        if (currentStep !== sim.lastWheelStep) {
+          sim.lastWheelStep = currentStep;
           sim.needsSettle = true;
-          const rawNext = p.blueValue - stepDiff * p.blueStep;
-          const clamped = Math.max(p.blueMin, Math.min(p.blueMax, rawNext));
-          const snapped = Math.round(clamped / p.blueStep) * p.blueStep;
-          if (rawNext <= p.blueMin - p.blueStep * 0.25 || rawNext >= p.blueMax + p.blueStep * 0.25) {
-            haptics.boundaryBump();
-            soundEngine.playBoundaryThud();
-          } else {
-            haptics.vernierDialTick();
-            soundEngine.playVernierTick();
-          }
+          const snapped = Math.max(p.blueMin, Math.min(p.blueMax, p.blueMin + currentStep * p.blueStep));
+          haptics.vernierDialTick();
+          soundEngine.playVernierTick(sim.wheelVelocity);
           p.onBlueChange(Number(snapped.toFixed(3)));
         }
         wheelHolder.rotation.x = sim.wheelAngle;
@@ -470,7 +544,7 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
           1 - sim.shutterPress * 0.14,
         );
 
-        const lv = lightVecSV.get();
+        const lv = getChassisLightSnapshot();
         const tx = 2.2 - lv.x * 2.4;
         const ty = 2.4 + lv.y * 2.0;
         keyLight.position.x += (tx - keyLight.position.x) * 0.12;
@@ -515,7 +589,7 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
 
       renderLoop();
     },
-    [deckId, lightVecSV, updateGalleryOverlayRect],
+    [deckId, updateGalleryOverlayRect],
   );
 
   const gesture = useMemo(() => {
@@ -527,6 +601,7 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         if (!engine) return;
         engine.sim.lastPanY = e.y;
         engine.sim.drumDragAccum = 0;
+        engine.sim.atDrumBoundary = false;
         const hit = hitTestBottomDeck(engine, e.x, e.y);
         if (hit === 'drum') {
           engine.sim.draggingDrum = true;
@@ -535,6 +610,9 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
           engine.sim.draggingWheel = true;
           engine.sim.wheelVelocity = 0;
           engine.sim.draggingDrum = false;
+        } else {
+          engine.sim.draggingDrum = false;
+          engine.sim.draggingWheel = false;
         }
       })
       .onUpdate((e) => {
@@ -542,37 +620,78 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         if (!engine) return;
         const dy = e.y - engine.sim.lastPanY;
         engine.sim.lastPanY = e.y;
+        const p = engine.props;
 
         if (engine.sim.draggingDrum) {
           engine.sim.drumDragAccum += dy;
-          engine.sim.drumAngle += dy * 0.012;
+          const canPrev = p.zoomIndex > 0;
+          const canNext = p.zoomIndex < p.zoomCount - 1;
           if (engine.sim.drumDragAccum <= -22) {
             engine.sim.drumDragAccum = 0;
-            haptics.lensDrumSnap();
-            soundEngine.playDrumNotch();
-            engine.props.onNextZoom();
+            if (canNext) {
+              engine.sim.atDrumBoundary = false;
+              haptics.lensDrumSnap();
+              soundEngine.playDrumNotch();
+              p.onNextZoom();
+            } else if (!engine.sim.atDrumBoundary) {
+              engine.sim.atDrumBoundary = true;
+              haptics.boundaryBump();
+              soundEngine.playBoundaryThud();
+            }
           } else if (engine.sim.drumDragAccum >= 22) {
             engine.sim.drumDragAccum = 0;
-            haptics.lensDrumSnap();
-            soundEngine.playDrumNotch();
-            engine.props.onPrevZoom();
+            if (canPrev) {
+              engine.sim.atDrumBoundary = false;
+              haptics.lensDrumSnap();
+              soundEngine.playDrumNotch();
+              p.onPrevZoom();
+            } else if (!engine.sim.atDrumBoundary) {
+              engine.sim.atDrumBoundary = true;
+              haptics.boundaryBump();
+              soundEngine.playBoundaryThud();
+            }
+          } else if ((dy < 0 && canNext) || (dy > 0 && canPrev)) {
+            engine.sim.drumAngle += dy * 0.008;
           }
           return;
         }
 
-        engine.sim.draggingWheel = true;
-        const delta = dy * 0.013;
-        engine.sim.wheelAngle += delta;
-        engine.sim.wheelVelocity = delta * 0.72;
+        if (!engine.sim.draggingWheel) return;
+        const safeStep = Math.max(0.0001, p.blueStep);
+        const maxSteps = Math.max(0, Math.round((p.blueMax - p.blueMin) / safeStep));
+        const minWheelAngle = -maxSteps * WHEEL_STEP_RAD;
+        const maxWheelAngle = 0;
+        const rawDelta = dy * 0.013;
+        const delta = Math.max(-MAX_WHEEL_VEL_RAD, Math.min(MAX_WHEEL_VEL_RAD, rawDelta));
+        const nextAngle = engine.sim.wheelAngle + delta;
+        if (nextAngle >= maxWheelAngle || nextAngle <= minWheelAngle) {
+          engine.sim.wheelAngle = Math.max(minWheelAngle, Math.min(maxWheelAngle, nextAngle));
+          engine.sim.wheelVelocity = 0;
+          if (!engine.sim.atStopBoundary) {
+            engine.sim.atStopBoundary = true;
+            haptics.boundaryBump();
+            soundEngine.playBoundaryThud();
+          }
+        } else {
+          engine.sim.atStopBoundary = false;
+          engine.sim.wheelAngle = nextAngle;
+          engine.sim.wheelVelocity = Math.max(
+            -MAX_WHEEL_VEL_RAD,
+            Math.min(MAX_WHEEL_VEL_RAD, delta * 0.72),
+          );
+        }
       })
       .onEnd((e) => {
         const engine = bottomEngines.get(deckId);
         if (!engine) return;
         if (engine.sim.draggingWheel) {
           engine.sim.draggingWheel = false;
-          const flick = e.velocityY * 0.00018;
+          const flick = Math.max(
+            -MAX_WHEEL_VEL_RAD,
+            Math.min(MAX_WHEEL_VEL_RAD, e.velocityY * 0.00016),
+          );
           if (Math.abs(flick) > Math.abs(engine.sim.wheelVelocity)) {
-            engine.sim.wheelVelocity = Math.max(-0.55, Math.min(0.55, flick));
+            engine.sim.wheelVelocity = flick;
           }
         }
         engine.sim.draggingDrum = false;

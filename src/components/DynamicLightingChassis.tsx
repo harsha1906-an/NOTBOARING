@@ -15,6 +15,11 @@ interface LightVector {
 }
 
 const ChassisLightContext = createContext<SharedValue<LightVector> | null>(null);
+const liveLightSnapshot: LightVector = { x: -0.45, y: 0.72 };
+
+export function getChassisLightSnapshot(): LightVector {
+  return liveLightSnapshot;
+}
 
 export function useChassisLight(): SharedValue<LightVector> {
   const ctx = useContext(ChassisLightContext);
@@ -47,9 +52,11 @@ export function DynamicLightingChassis({ skin, children }: DynamicLightingChassi
           const cy = Math.max(-1, Math.min(1, y));
           tiltX.set(withSpring(cx, { damping: 20, stiffness: 130 }));
           tiltY.set(withSpring(cy, { damping: 20, stiffness: 130 }));
+          liveLightSnapshot.x = -0.45 + cx * 0.55;
+          liveLightSnapshot.y = 0.72 - cy * 0.45;
           lightVecSV.set({
-            x: -0.45 + cx * 0.55,
-            y: 0.72 - cy * 0.45,
+            x: liveLightSnapshot.x,
+            y: liveLightSnapshot.y,
           });
         });
       })

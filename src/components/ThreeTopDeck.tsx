@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { AppState, Platform, StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import * as THREE from 'three';
-import { useChassisLight } from '@/components/DynamicLightingChassis';
+import { getChassisLightSnapshot } from '@/components/DynamicLightingChassis';
 import { haptics } from '@/services/haptics';
 import { soundEngine } from '@/services/soundEngine';
 import type { CameraSkin } from '@/types/camera';
@@ -32,6 +32,7 @@ interface ThreeTopDeckProps {
 
 const TEETH = 28;
 const STEP_RAD = (Math.PI * 2) / TEETH;
+const MAX_VEL_RAD = STEP_RAD * 0.72;
 const PLATE_W = 6.95;
 const PLATE_H = 2.95;
 
@@ -44,6 +45,8 @@ interface TopDeckEngine {
     angle: number;
     velocity: number;
     dragging: boolean;
+    draggingSlide: boolean;
+    atStopBoundary: boolean;
     needsSettle: boolean;
     lastDetentIdx: number;
     lastPanX: number;
@@ -109,11 +112,14 @@ function hitTestTopDeck(
 export function ThreeTopDeck(props: ThreeTopDeckProps) {
   const { skin, isManual } = props;
   const deckId = useId();
-  const lightVecSV = useChassisLight();
   const [layoutSize, setLayoutSize] = useState({ width: 360, height: 138 });
 
   useEffect(() => {
     let engine = topEngines.get(deckId);
+    const clampedIdx = Math.max(
+      0,
+      Math.min(Math.max(0, props.lutCount - 1), Math.round(props.lutIndex)),
+    );
     if (!engine) {
       engine = {
         props,
@@ -121,11 +127,13 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         mounted: true,
         rafId: null,
         sim: {
-          angle: props.lutIndex * STEP_RAD,
+          angle: clampedIdx * STEP_RAD,
           velocity: 0,
           dragging: false,
+          draggingSlide: false,
+          atStopBoundary: false,
           needsSettle: false,
-          lastDetentIdx: Math.round(props.lutIndex),
+          lastDetentIdx: clampedIdx,
           lastPanX: 0,
           slidersPress: 0,
           autoPress: 0,
@@ -143,14 +151,19 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
   useEffect(() => {
     const engine = topEngines.get(deckId);
     if (!engine || engine.props.lutCount <= 0) return;
-    const count = engine.props.lutCount;
-    const currentWrapped = ((engine.sim.lastDetentIdx % count) + count) % count;
-    if (!engine.sim.dragging && currentWrapped !== props.lutIndex) {
-      engine.sim.lastDetentIdx = props.lutIndex;
-      engine.sim.angle = props.lutIndex * STEP_RAD;
+    const clampedIdx = Math.max(0, Math.min(engine.props.lutCount - 1, Math.round(props.lutIndex)));
+    // Only snap from outside (LUT drawer tap / settings) when engine isn't currently moving there
+    if (
+      !engine.sim.dragging &&
+      Math.abs(engine.sim.velocity) < 0.002 &&
+      engine.sim.lastDetentIdx !== clampedIdx
+    ) {
+      engine.sim.lastDetentIdx = clampedIdx;
+      engine.sim.angle = clampedIdx * STEP_RAD;
       engine.sim.velocity = 0;
+      engine.sim.atStopBoundary = false;
     }
-  }, [deckId, props.lutIndex]);
+  }, [deckId, props.lutCount, props.lutIndex]);
 
   useEffect(() => {
     const engine = topEngines.get(deckId);
@@ -175,7 +188,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
     };
   }, [deckId]);
 
-  // Sync material colors & A/M cap texture cleanly when skin or isManual changes
+  // Sync textures/materials ONLY when skin changes (avoid GPU texture recreation on A/M toggle)
   useEffect(() => {
     const refs = topEngines.get(deckId)?.glRefs;
     if (!refs) return;
@@ -195,17 +208,29 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
     refs.redBodyMat.color.set(skin.accent);
     refs.redBodyMat.needsUpdate = true;
 
-    refs.slidersTex.dispose();
-    refs.autoATex.dispose();
-    refs.autoMTex.dispose();
+    const prevSliders = refs.slidersTex;
+    const prevA = refs.autoATex;
+    const prevM = refs.autoMTex;
     refs.slidersTex = createCircleCapTexture('sliders', skin.accent);
     refs.autoATex = createCircleCapTexture('A', skin.accent);
     refs.autoMTex = createCircleCapTexture('M', skin.accent);
     refs.slidersTopMat.map = refs.slidersTex;
     refs.slidersTopMat.needsUpdate = true;
+    const curManual = topEngines.get(deckId)?.props.isManual ?? false;
+    refs.autoTopMat.map = curManual ? refs.autoMTex : refs.autoATex;
+    refs.autoTopMat.needsUpdate = true;
+    prevSliders.dispose();
+    prevA.dispose();
+    prevM.dispose();
+  }, [deckId, skin]);
+
+  // Fast swap of existing A/M DataTexture with zero GPU allocation
+  useEffect(() => {
+    const refs = topEngines.get(deckId)?.glRefs;
+    if (!refs) return;
     refs.autoTopMat.map = isManual ? refs.autoMTex : refs.autoATex;
     refs.autoTopMat.needsUpdate = true;
-  }, [deckId, skin, isManual]);
+  }, [deckId, isManual]);
 
   useEffect(() => {
     const refs = topEngines.get(deckId)?.glRefs;
@@ -370,34 +395,58 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
 
         const sim = curEngine.sim;
         const p = curEngine.props;
+        const maxIdx = Math.max(0, p.lutCount - 1);
+        const minAngle = 0;
+        const maxAngle = maxIdx * STEP_RAD;
 
         if (!sim.dragging) {
-          sim.angle += sim.velocity;
-          sim.velocity *= 0.92;
-
-          if (Math.abs(sim.velocity) < 0.14) {
-            const targetAngle = Math.round(sim.angle / STEP_RAD) * STEP_RAD;
-            const diff = targetAngle - sim.angle;
-            sim.velocity += diff * 0.15;
-            sim.velocity *= 0.78;
-            if (sim.needsSettle && Math.abs(diff) < 0.004 && Math.abs(sim.velocity) < 0.004) {
-              sim.needsSettle = false;
-              haptics.lightImpact();
+          let next = sim.angle + sim.velocity;
+          if (next <= minAngle) {
+            if (sim.velocity < -0.02 && !sim.atStopBoundary) {
+              sim.atStopBoundary = true;
+              haptics.boundaryBump();
+              soundEngine.playBoundaryThud();
+            }
+            next = minAngle;
+            sim.velocity = 0;
+          } else if (next >= maxAngle) {
+            if (sim.velocity > 0.02 && !sim.atStopBoundary) {
+              sim.atStopBoundary = true;
+              haptics.boundaryBump();
+              soundEngine.playBoundaryThud();
+            }
+            next = maxAngle;
+            sim.velocity = 0;
+          } else {
+            sim.atStopBoundary = false;
+            sim.velocity *= 0.9;
+            if (Math.abs(sim.velocity) < 0.12) {
+              const targetAngle = Math.max(
+                minAngle,
+                Math.min(maxAngle, Math.round(next / STEP_RAD) * STEP_RAD),
+              );
+              const diff = targetAngle - next;
+              sim.velocity += diff * 0.16;
+              sim.velocity *= 0.78;
+              if (sim.needsSettle && Math.abs(diff) < 0.004 && Math.abs(sim.velocity) < 0.004) {
+                sim.needsSettle = false;
+                next = targetAngle;
+                sim.velocity = 0;
+                haptics.lightImpact();
+              }
             }
           }
+          sim.angle = next;
         }
 
-        const currentDetent = Math.round(sim.angle / STEP_RAD);
+        const currentDetent = Math.max(0, Math.min(maxIdx, Math.round(sim.angle / STEP_RAD)));
         if (currentDetent !== sim.lastDetentIdx) {
           sim.lastDetentIdx = currentDetent;
           sim.needsSettle = true;
           haptics.lutDialTick(sim.velocity);
           soundEngine.playLutTick(sim.velocity);
-          if (p.lutCount > 0) {
-            const wrapped = ((currentDetent % p.lutCount) + p.lutCount) % p.lutCount;
-            if (wrapped !== p.lutIndex) {
-              p.onLutIndexChange(wrapped);
-            }
+          if (currentDetent !== p.lutIndex) {
+            p.onLutIndexChange(currentDetent);
           }
         }
 
@@ -419,7 +468,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         const stretch = Math.min(0.12, Math.abs(slideDelta) * 0.14);
         slidePuck.scale.set(1 - stretch * 0.45, 1 + stretch, 1);
 
-        const lv = lightVecSV.get();
+        const lv = getChassisLightSnapshot();
         const tx = 2.2 - lv.x * 2.4;
         const ty = 2.4 + lv.y * 2.0;
         keyLight.position.x += (tx - keyLight.position.x) * 0.12;
@@ -466,7 +515,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
 
       renderLoop();
     },
-    [deckId, lightVecSV],
+    [deckId],
   );
 
   const gesture = useMemo(() => {
@@ -478,46 +527,71 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         if (!engine) return;
         engine.sim.lastPanX = e.x;
         const hit = hitTestTopDeck(engine, e.x, e.y);
-        if (hit === 'wheel' || hit == null) {
+        if (hit === 'slide') {
+          engine.sim.draggingSlide = true;
+          engine.sim.dragging = false;
+        } else if (hit === 'wheel' || hit == null) {
+          engine.sim.draggingSlide = false;
           engine.sim.dragging = true;
           engine.sim.velocity = 0;
+        } else {
+          engine.sim.draggingSlide = false;
+          engine.sim.dragging = false;
         }
       })
       .onUpdate((e) => {
         const engine = topEngines.get(deckId);
         if (!engine) return;
-        const hit = hitTestTopDeck(engine, e.x, e.y);
-        if (hit === 'slide' && Math.abs(e.translationY) > 14 && Math.abs(e.translationX) < 12) {
-          const wantTop = e.translationY < 0;
-          if (wantTop !== engine.props.isRawSlideTop) {
-            haptics.slideSwitch(wantTop);
-            soundEngine.playSwitch();
-            engine.props.onToggleRawSlide(wantTop);
+        if (engine.sim.draggingSlide) {
+          if (Math.abs(e.translationY) > 14) {
+            const wantTop = e.translationY < 0;
+            if (wantTop !== engine.props.isRawSlideTop) {
+              haptics.slideSwitch(wantTop);
+              soundEngine.playSwitch();
+              engine.props.onToggleRawSlide(wantTop);
+            }
           }
-          engine.sim.dragging = false;
           return;
         }
+        if (!engine.sim.dragging) return;
         const dx = e.x - engine.sim.lastPanX;
         engine.sim.lastPanX = e.x;
-        engine.sim.dragging = true;
-        const delta = dx * 0.011;
-        engine.sim.angle += delta;
-        engine.sim.velocity = delta * 0.72;
+        const maxAngle = Math.max(0, engine.props.lutCount - 1) * STEP_RAD;
+        const rawDelta = dx * 0.011;
+        const delta = Math.max(-MAX_VEL_RAD, Math.min(MAX_VEL_RAD, rawDelta));
+        const nextAngle = engine.sim.angle + delta;
+        if (nextAngle <= 0 || nextAngle >= maxAngle) {
+          engine.sim.angle = Math.max(0, Math.min(maxAngle, nextAngle));
+          engine.sim.velocity = 0;
+          if (!engine.sim.atStopBoundary) {
+            engine.sim.atStopBoundary = true;
+            haptics.boundaryBump();
+            soundEngine.playBoundaryThud();
+          }
+        } else {
+          engine.sim.atStopBoundary = false;
+          engine.sim.angle = nextAngle;
+          engine.sim.velocity = Math.max(-MAX_VEL_RAD, Math.min(MAX_VEL_RAD, delta * 0.72));
+        }
       })
       .onEnd((e) => {
         const engine = topEngines.get(deckId);
         if (!engine) return;
         if (engine.sim.dragging) {
           engine.sim.dragging = false;
-          const flick = e.velocityX * 0.00018;
+          const flick = Math.max(-MAX_VEL_RAD, Math.min(MAX_VEL_RAD, e.velocityX * 0.00016));
           if (Math.abs(flick) > Math.abs(engine.sim.velocity)) {
-            engine.sim.velocity = Math.max(-0.55, Math.min(0.55, flick));
+            engine.sim.velocity = flick;
           }
         }
+        engine.sim.draggingSlide = false;
       })
       .onFinalize(() => {
         const engine = topEngines.get(deckId);
-        if (engine) engine.sim.dragging = false;
+        if (engine) {
+          engine.sim.dragging = false;
+          engine.sim.draggingSlide = false;
+        }
       });
 
     const tap = Gesture.Tap()

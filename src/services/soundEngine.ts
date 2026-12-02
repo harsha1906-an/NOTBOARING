@@ -12,25 +12,48 @@ import {
   generateVernierTickWav,
 } from '@/utils/soundGenerator';
 
+interface PooledSlot {
+  player: AudioPlayer;
+  state: 'idle' | 'playing' | 'rewinding';
+  resetTimer: ReturnType<typeof setTimeout> | null;
+}
+
 interface PooledAudioBank {
-  players: AudioPlayer[];
+  slots: PooledSlot[];
   nextIdx: number;
-  resetAfterMs: number;
+  rewindDelayMs: number;
+}
+
+function makeBank(uris: string[], rewindDelayMs: number): PooledAudioBank {
+  const slots: PooledSlot[] = uris.map((uri) => {
+    const player = createAudioPlayer(uri);
+    try {
+      player.shouldCorrectPitch = false;
+    } catch {
+      // ignore if unsupported before load
+    }
+    return {
+      player,
+      state: 'idle',
+      resetTimer: null,
+    };
+  });
+  return { slots, nextIdx: 0, rewindDelayMs };
 }
 
 class MechanicalSoundEngine {
   private initialized = false;
   private initPromise: Promise<void> | null = null;
   private enabled = true;
-  private shutterBank: PooledAudioBank = { players: [], nextIdx: 0, resetAfterMs: 110 };
-  private lutTickTiers: PooledAudioBank[] = [];
-  private vernierBank: PooledAudioBank = { players: [], nextIdx: 0, resetAfterMs: 45 };
-  private drumBank: PooledAudioBank = { players: [], nextIdx: 0, resetAfterMs: 85 };
-  private switchBank: PooledAudioBank = { players: [], nextIdx: 0, resetAfterMs: 85 };
-  private boundaryBank: PooledAudioBank = { players: [], nextIdx: 0, resetAfterMs: 75 };
-  private advanceBank: PooledAudioBank = { players: [], nextIdx: 0, resetAfterMs: 175 };
-  private focusBank: PooledAudioBank = { players: [], nextIdx: 0, resetAfterMs: 60 };
-  private lastTickTime = 0;
+  private shutterBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 95 };
+  private dialBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 36 };
+  private vernierBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 26 };
+  private drumBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 72 };
+  private switchBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 64 };
+  private boundaryBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 56 };
+  private advanceBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 160 };
+  private focusBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 42 };
+  private lastBoundaryAt = 0;
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
@@ -47,58 +70,38 @@ class MechanicalSoundEngine {
           interruptionMode: 'mixWithOthers',
         });
 
-        const shutter1 = new File(Paths.cache, 'nb_shutter_v3_1.wav');
-        const shutter2 = new File(Paths.cache, 'nb_shutter_v3_2.wav');
-        const shutter3 = new File(Paths.cache, 'nb_shutter_v3_3.wav');
-        const dial0 = new File(Paths.cache, 'nb_dial_v3_0.wav');
-        const dial1 = new File(Paths.cache, 'nb_dial_v3_1.wav');
-        const dial2 = new File(Paths.cache, 'nb_dial_v3_2.wav');
-        const dial3 = new File(Paths.cache, 'nb_dial_v3_3.wav');
-        const vernier = new File(Paths.cache, 'nb_vernier_v3.wav');
-        const drum = new File(Paths.cache, 'nb_drum_v3.wav');
-        const sw = new File(Paths.cache, 'nb_switch_v3.wav');
-        const boundary = new File(Paths.cache, 'nb_boundary_v3.wav');
-        const advance = new File(Paths.cache, 'nb_advance_v3.wav');
-        const focus = new File(Paths.cache, 'nb_focus_v3.wav');
+        const shutterFile = new File(Paths.cache, 'nb_shutter_v4.wav');
+        const dialFile = new File(Paths.cache, 'nb_dial_v4.wav');
+        const vernierFile = new File(Paths.cache, 'nb_vernier_v4.wav');
+        const drumFile = new File(Paths.cache, 'nb_drum_v4.wav');
+        const switchFile = new File(Paths.cache, 'nb_switch_v4.wav');
+        const boundaryFile = new File(Paths.cache, 'nb_boundary_v4.wav');
+        const advanceFile = new File(Paths.cache, 'nb_advance_v4.wav');
+        const focusFile = new File(Paths.cache, 'nb_focus_v4.wav');
 
         await Promise.all([
-          shutter1.write(generateShutterWav(1)),
-          shutter2.write(generateShutterWav(2)),
-          shutter3.write(generateShutterWav(3)),
-          dial0.write(generateDialTickWav(0)),
-          dial1.write(generateDialTickWav(1)),
-          dial2.write(generateDialTickWav(2)),
-          dial3.write(generateDialTickWav(3)),
-          vernier.write(generateVernierTickWav()),
-          drum.write(generateDrumNotchWav()),
-          sw.write(generateSwitchWav()),
-          boundary.write(generateBoundaryThudWav()),
-          advance.write(generateFilmAdvanceWav()),
-          focus.write(generateFocusLockWav()),
+          shutterFile.write(generateShutterWav(1)),
+          dialFile.write(generateDialTickWav(1)),
+          vernierFile.write(generateVernierTickWav()),
+          drumFile.write(generateDrumNotchWav()),
+          switchFile.write(generateSwitchWav()),
+          boundaryFile.write(generateBoundaryThudWav()),
+          advanceFile.write(generateFilmAdvanceWav()),
+          focusFile.write(generateFocusLockWav()),
         ]);
 
-        this.shutterBank.players = [
-          createAudioPlayer(shutter1.uri),
-          createAudioPlayer(shutter2.uri),
-          createAudioPlayer(shutter3.uri),
-        ];
-
-        this.lutTickTiers = [dial0, dial1, dial2, dial3].map((f) => ({
-          players: [createAudioPlayer(f.uri), createAudioPlayer(f.uri)],
-          nextIdx: 0,
-          resetAfterMs: 55,
-        }));
-
-        this.vernierBank.players = [
-          createAudioPlayer(vernier.uri),
-          createAudioPlayer(vernier.uri),
-          createAudioPlayer(vernier.uri),
-        ];
-        this.drumBank.players = [createAudioPlayer(drum.uri), createAudioPlayer(drum.uri)];
-        this.switchBank.players = [createAudioPlayer(sw.uri), createAudioPlayer(sw.uri)];
-        this.boundaryBank.players = [createAudioPlayer(boundary.uri)];
-        this.advanceBank.players = [createAudioPlayer(advance.uri)];
-        this.focusBank.players = [createAudioPlayer(focus.uri), createAudioPlayer(focus.uri)];
+        // Deterministic state-machine pools: 14 lightweight players total, zero concurrent play/seek races
+        this.shutterBank = makeBank([shutterFile.uri, shutterFile.uri], 95);
+        this.dialBank = makeBank([dialFile.uri, dialFile.uri, dialFile.uri, dialFile.uri], 36);
+        this.vernierBank = makeBank(
+          [vernierFile.uri, vernierFile.uri, vernierFile.uri, vernierFile.uri],
+          26,
+        );
+        this.drumBank = makeBank([drumFile.uri], 72);
+        this.switchBank = makeBank([switchFile.uri], 64);
+        this.boundaryBank = makeBank([boundaryFile.uri], 56);
+        this.advanceBank = makeBank([advanceFile.uri], 160);
+        this.focusBank = makeBank([focusFile.uri], 42);
 
         this.initialized = true;
       } catch (err) {
@@ -109,43 +112,65 @@ class MechanicalSoundEngine {
     return this.initPromise;
   }
 
-  private playFromBank(bank: PooledAudioBank | undefined): void {
-    if (!this.enabled || !bank || bank.players.length === 0) return;
-    const player = bank.players[bank.nextIdx % bank.players.length];
-    bank.nextIdx = (bank.nextIdx + 1) % bank.players.length;
-    try {
-      player.play();
-      setTimeout(() => {
-        try {
-          player.seekTo(0).catch(() => {});
-        } catch {
-          // ignore if released
-        }
-      }, bank.resetAfterMs);
-    } catch {
-      // ignore rapid contention
+  private playFromBank(bank: PooledAudioBank | undefined, playbackRate = 1): void {
+    if (!this.enabled || !bank || bank.slots.length === 0) return;
+
+    const count = bank.slots.length;
+    let chosen: PooledSlot | null = null;
+    for (let i = 0; i < count; i++) {
+      const idx = (bank.nextIdx + i) % count;
+      const candidate = bank.slots[idx];
+      if (candidate.state === 'idle') {
+        chosen = candidate;
+        bank.nextIdx = (idx + 1) % count;
+        break;
+      }
     }
+    if (!chosen) return;
+
+    chosen.state = 'playing';
+    try {
+      const rate = Math.max(0.7, Math.min(1.55, playbackRate));
+      if (Math.abs(chosen.player.playbackRate - rate) > 0.02) {
+        chosen.player.shouldCorrectPitch = false;
+        chosen.player.playbackRate = rate;
+      }
+      chosen.player.play();
+    } catch {
+      chosen.state = 'idle';
+      return;
+    }
+
+    if (chosen.resetTimer) clearTimeout(chosen.resetTimer);
+    chosen.resetTimer = setTimeout(() => {
+      chosen.resetTimer = null;
+      chosen.state = 'rewinding';
+      try {
+        chosen.player.pause();
+        Promise.resolve(chosen.player.seekTo(0))
+          .catch(() => {})
+          .finally(() => {
+            chosen.state = 'idle';
+          });
+      } catch {
+        chosen.state = 'idle';
+      }
+    }, bank.rewindDelayMs);
   }
 
   playShutter(): void {
-    this.playFromBank(this.shutterBank);
+    this.playFromBank(this.shutterBank, 1);
   }
 
-  /** Pitch scales dynamically with wheel velocity (slow brass click -> bright crystal flick). */
+  /** Continuous velocity-pitched click (matches WebAudio 1450 + min(450, |v|*900)). */
   playLutTick(speed = 0.15): void {
-    const now = Date.now();
-    if (now - this.lastTickTime < 22) return;
-    this.lastTickTime = now;
-    const abs = Math.abs(speed);
-    const tier = abs > 0.34 ? 3 : abs > 0.2 ? 2 : abs > 0.09 ? 1 : 0;
-    this.playFromBank(this.lutTickTiers[tier] ?? this.lutTickTiers[0]);
+    const boost = Math.min(0.32, Math.abs(speed) * 1.45);
+    this.playFromBank(this.dialBank, 0.96 + boost);
   }
 
-  playVernierTick(): void {
-    const now = Date.now();
-    if (now - this.lastTickTime < 20) return;
-    this.lastTickTime = now;
-    this.playFromBank(this.vernierBank);
+  playVernierTick(speed = 0.12): void {
+    const boost = Math.min(0.28, Math.abs(speed) * 1.25);
+    this.playFromBank(this.vernierBank, 0.98 + boost);
   }
 
   playDialTick(): void {
@@ -153,23 +178,26 @@ class MechanicalSoundEngine {
   }
 
   playDrumNotch(): void {
-    this.playFromBank(this.drumBank);
+    this.playFromBank(this.drumBank, 1);
   }
 
   playSwitch(): void {
-    this.playFromBank(this.switchBank);
+    this.playFromBank(this.switchBank, 1);
   }
 
   playBoundaryThud(): void {
-    this.playFromBank(this.boundaryBank);
+    const now = Date.now();
+    if (now - this.lastBoundaryAt < 110) return;
+    this.lastBoundaryAt = now;
+    this.playFromBank(this.boundaryBank, 1);
   }
 
   playFilmAdvance(): void {
-    this.playFromBank(this.advanceBank);
+    this.playFromBank(this.advanceBank, 1);
   }
 
   playFocusLock(): void {
-    this.playFromBank(this.focusBank);
+    this.playFromBank(this.focusBank, 1);
   }
 }
 

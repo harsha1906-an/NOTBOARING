@@ -83,27 +83,27 @@ export function generateShutterWav(variantSeed = 1): Uint8Array {
 }
 
 /**
- * Speed-pitched brass/ceramic ratchet click for the Yellow Horizontal LUT Gear Wheel.
- * `pitchTier` 0 (slow heavy tooth) -> 3 (fast crystal flick).
+ * Speed-pitched brass/ceramic ratchet click matching the Three.js WebAudio demo (`1450Hz -> 110Hz`).
+ * `pitchTier` 0..3 scales base pitch when needed, or playbackRate scales tier 1 continuously.
  */
 export function generateDialTickWav(pitchTier = 1): Uint8Array {
-  const durationSec = 0.024;
+  const durationSec = 0.028;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
 
-  const startHz = 1240 + pitchTier * 290;
-  const endHz = 95 + pitchTier * 22;
+  const startHz = pitchTier === 1 ? 1450 : 1220 + pitchTier * 260;
+  const endHz = 110;
   let phase = 0;
   const dt = 1 / SAMPLE_RATE;
 
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    const freq = endHz * Math.pow(startHz / endHz, Math.max(0, 1 - t / 0.02));
+    const freq = endHz * Math.pow(startHz / endHz, Math.max(0, 1 - t / 0.022));
     phase += Math.PI * 2 * freq * dt;
-    const attack = Math.min(1, t / 0.001);
-    const decay = Math.exp(-t * (175 + pitchTier * 20));
+    const attack = Math.min(1, t / 0.0008);
+    const decay = Math.exp(-t * 170);
     const tailFade = i > len - 80 ? (len - i) / 80 : 1;
-    out[i] = triangle(phase) * attack * decay * tailFade * 0.36;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.42;
   }
   return encodeWavPcm16(out);
 }
@@ -164,7 +164,7 @@ export function generateDrumNotchWav(): Uint8Array {
 }
 
 /**
- * Tactile resin switch clack (460Hz -> 85Hz triangle sweep).
+ * Tactile resin switch clack matching the Three.js WebAudio demo (540Hz -> 85Hz triangle sweep).
  */
 export function generateSwitchWav(): Uint8Array {
   const durationSec = 0.044;
@@ -176,12 +176,12 @@ export function generateSwitchWav(): Uint8Array {
 
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    const freq = 85 * Math.pow(460 / 85, Math.max(0, 1 - t / 0.036));
+    const freq = 85 * Math.pow(540 / 85, Math.max(0, 1 - t / 0.036));
     phase += Math.PI * 2 * freq * dt;
-    const attack = Math.min(1, t / 0.0015);
-    const decay = Math.exp(-t * 125);
+    const attack = Math.min(1, t / 0.0012);
+    const decay = Math.exp(-t * 130);
     const tailFade = i > len - 100 ? (len - i) / 100 : 1;
-    out[i] = triangle(phase) * attack * decay * tailFade * 0.44;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.46;
   }
   return encodeWavPcm16(out);
 }
