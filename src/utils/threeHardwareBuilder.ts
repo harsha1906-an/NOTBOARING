@@ -3,7 +3,8 @@ import { Platform } from 'react-native';
 import * as THREE from 'three';
 
 /**
- * Configure a Three.js WebGLRenderer safely inside React Native `expo-gl` (Metal/ANGLE on iOS, GLES3 on Android).
+ * Configure a lightweight, mobile-safe Three.js WebGLRenderer inside `expo-gl`
+ * (avoids multi-pass float PMREM FBOs and oversized shadow maps that exhaust iOS EAGLContext RAM).
  */
 export function createExpoThreeRenderer(
   gl: ExpoWebGLRenderingContext,
@@ -18,7 +19,6 @@ export function createExpoThreeRenderer(
     plateHeight: number,
   ) => void;
 } {
-  // iOS EXGL polyfill & avoid spurious GL_INVALID_ENUM on HTML-only unpack flags
   if (Platform.OS === 'ios') {
     const anyGl = gl as unknown as { createRenderbuffer?: () => WebGLRenderbuffer };
     if (!anyGl.createRenderbuffer) {
@@ -27,7 +27,6 @@ export function createExpoThreeRenderer(
   }
   const origPixelStorei = gl.pixelStorei.bind(gl);
   gl.pixelStorei = ((pname: number, param: number | boolean) => {
-    // 0x9240 UNPACK_FLIP_Y_WEBGL, 0x9241 UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0x9243 UNPACK_COLORSPACE_CONVERSION_WEBGL
     if (pname === 0x9240 || pname === 0x9241 || pname === 0x9243) return;
     origPixelStorei(pname, param);
   }) as typeof gl.pixelStorei;
@@ -49,7 +48,7 @@ export function createExpoThreeRenderer(
     canvas: mockCanvas,
     context: gl as unknown as WebGLRenderingContext,
     antialias: true,
-    powerPreference: 'high-performance',
+    powerPreference: 'default',
   });
   renderer.setPixelRatio(1);
   renderer.setSize(width, height, false);
@@ -61,44 +60,14 @@ export function createExpoThreeRenderer(
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(backgroundHex);
 
-  // Softbox IBL built purely with core Three.js meshes (avoids examples/jsm Metro resolution issues)
-  try {
-    const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0x282b34);
-    const makePanel = (
-      color: number,
-      intensity: number,
-      pos: [number, number, number],
-      scale: [number, number, number],
-    ) => {
-      const m = new THREE.Mesh(
-        new THREE.BoxGeometry(1, 1, 1),
-        new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(intensity) }),
-      );
-      m.position.set(...pos);
-      m.scale.set(...scale);
-      envScene.add(m);
-    };
-    makePanel(0xffffff, 4.2, [3.5, 5.5, 4.0], [6, 0.2, 6]);
-    makePanel(0xffd7c2, 2.5, [-5.0, 2.5, 3.0], [0.2, 6, 6]);
-    makePanel(0x9bd7ff, 2.2, [5.0, -3.0, 2.0], [0.2, 6, 6]);
-    makePanel(0xfff4ea, 1.8, [0, 0, -6.0], [10, 8, 0.2]);
-
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(envScene, 0.04).texture;
-    scene.environmentIntensity = 0.55;
-    pmrem.dispose();
-  } catch {
-    // Graceful fallback if driver doesn't support float PMREM render targets
-  }
-
-  const hemi = new THREE.HemisphereLight(0xfff5ee, 0x1a1c24, 0.92);
+  // Studio 4-light rig (replaces float PMREM FBO allocation for rock-solid iOS/Android stability)
+  const hemi = new THREE.HemisphereLight(0xfff5ee, 0x222530, 1.25);
   scene.add(hemi);
 
-  const keyLight = new THREE.DirectionalLight(0xfffaf2, 2.65);
+  const keyLight = new THREE.DirectionalLight(0xfffaf2, 2.55);
   keyLight.position.set(2.2, 3.6, 4.8);
   keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(1024, 1024);
+  keyLight.shadow.mapSize.set(512, 512);
   keyLight.shadow.camera.near = 1;
   keyLight.shadow.camera.far = 16;
   keyLight.shadow.camera.left = -4.2;
@@ -109,11 +78,15 @@ export function createExpoThreeRenderer(
   keyLight.shadow.normalBias = 0.025;
   scene.add(keyLight);
 
+  const topSoftbox = new THREE.DirectionalLight(0xffffff, 0.85);
+  topSoftbox.position.set(0, 5.5, 4.0);
+  scene.add(topSoftbox);
+
   const rimLight = new THREE.DirectionalLight(0x8be0ff, 0.9);
   rimLight.position.set(-3.6, -2.0, 2.8);
   scene.add(rimLight);
 
-  const warmFill = new THREE.PointLight(0xffb48a, 1.15, 14);
+  const warmFill = new THREE.PointLight(0xffb48a, 1.1, 14);
   warmFill.position.set(-2.4, 1.6, 3.6);
   scene.add(warmFill);
 
@@ -125,8 +98,8 @@ export function createExpoThreeRenderer(
     const aspect = width / height;
     camera.aspect = aspect;
     const halfFovRad = THREE.MathUtils.degToRad(camera.fov / 2);
-    const distH = (plateHeight / 2) / Math.tan(halfFovRad);
-    const distW = (plateWidth / 2) / (Math.tan(halfFovRad) * aspect);
+    const distH = plateHeight / 2 / Math.tan(halfFovRad);
+    const distW = plateWidth / 2 / (Math.tan(halfFovRad) * aspect);
     const dist = Math.max(distH, distW) * 1.02;
     camera.position.set(0, 0.24, dist);
     camera.lookAt(0, 0, 0);
@@ -180,9 +153,6 @@ export function buildCircleHole(cx: number, cy: number, r: number): THREE.Path {
   return p;
 }
 
-/**
- * Tactile 96-segment LatheGeometry circular hardware button with flared skirt and rounded 3D bevel shoulder.
- */
 export function build3DCapCylinder(
   radius: number,
   height: number,
@@ -192,7 +162,7 @@ export function build3DCapCylinder(
 ): { group: THREE.Group; capMesh: THREE.Mesh | null } {
   const group = new THREE.Group();
   const bevelR = Math.min(bevelRadius, radius * 0.35);
-  const bevelSteps = 14;
+  const bevelSteps = 12;
   const halfH = height / 2;
 
   const pts: THREE.Vector2[] = [
@@ -208,7 +178,7 @@ export function build3DCapCylinder(
   }
   pts.push(new THREE.Vector2(0, halfH));
 
-  const bodyGeo = new THREE.LatheGeometry(pts, 72);
+  const bodyGeo = new THREE.LatheGeometry(pts, 64);
   bodyGeo.computeVertexNormals();
   const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
   bodyMesh.rotation.x = Math.PI / 2;
@@ -218,7 +188,7 @@ export function build3DCapCylinder(
 
   let capMesh: THREE.Mesh | null = null;
   if (topMat && topMat !== bodyMat) {
-    const capGeo = new THREE.CircleGeometry(radius - bevelR * 1.04, 56);
+    const capGeo = new THREE.CircleGeometry(radius - bevelR * 1.04, 48);
     capMesh = new THREE.Mesh(capGeo, topMat);
     capMesh.position.z = halfH + 0.002;
     capMesh.receiveShadow = true;
@@ -228,9 +198,6 @@ export function build3DCapCylinder(
   return { group, capMesh };
 }
 
-/**
- * Crisp beveled gear-tooth wheel geometry matching the approved web Three.js demo (`dial-3d-test`).
- */
 export function buildCrispGearGeometry(
   radius: number,
   thickness: number,
@@ -256,7 +223,7 @@ export function buildCrispGearGeometry(
     bevelEnabled: true,
     bevelThickness: 0.045,
     bevelSize: 0.035,
-    bevelSegments: 3,
+    bevelSegments: 2,
     curveSegments: 1,
   });
   geo.translate(0, 0, -thickness / 2);

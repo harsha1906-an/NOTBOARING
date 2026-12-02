@@ -1,6 +1,6 @@
 import { type ExpoWebGLRenderingContext, GLView } from 'expo-gl';
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { AppState, Platform, StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import * as THREE from 'three';
 import { useChassisLight } from '@/components/DynamicLightingChassis';
@@ -71,6 +71,7 @@ interface TopDeckEngine {
     slideHit: THREE.Mesh;
     wheelHolder: THREE.Group;
     raycaster: THREE.Raycaster;
+    scheduleLoop: () => void;
   } | null;
 }
 
@@ -150,20 +151,23 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
   }, [deckId, props.lutIndex]);
 
   useEffect(() => {
+    const engine = topEngines.get(deckId);
+    if (props.isActive && engine?.glRefs && engine.rafId == null) {
+      engine.glRefs.scheduleLoop();
+    }
+  }, [deckId, props.isActive]);
+
+  useEffect(() => {
     return () => {
       const engine = topEngines.get(deckId);
       if (engine) {
         engine.mounted = false;
         if (engine.rafId != null) {
           cancelAnimationFrame(engine.rafId);
+          engine.rafId = null;
         }
-        if (engine.glRefs) {
-          engine.glRefs.slidersTex.dispose();
-          engine.glRefs.autoATex.dispose();
-          engine.glRefs.autoMTex.dispose();
-          engine.glRefs.renderer.dispose();
-          engine.glRefs = null;
-        }
+        // Native GLView destroys EAGLContext on removeFromSuperview; avoid post-destroy GL delete calls
+        engine.glRefs = null;
         topEngines.delete(deckId);
       }
     };
@@ -355,34 +359,12 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
       wheelMesh.receiveShadow = true;
       wheelHolder.add(wheelMesh);
 
-      engine.glRefs = {
-        scene,
-        camera,
-        renderer,
-        keyLight,
-        fitCameraToPlate,
-        chassisMat,
-        pocketMat,
-        wheelMat,
-        redBodyMat,
-        slidersTopMat,
-        autoTopMat,
-        slidersTex,
-        autoATex,
-        autoMTex,
-        btnSliders,
-        btnAuto,
-        slidePuck,
-        slideHit,
-        wheelHolder,
-        raycaster: new THREE.Raycaster(),
-      };
-
       const renderLoop = () => {
         const curEngine = topEngines.get(deckId);
         if (!curEngine || !curEngine.mounted || !curEngine.glRefs) return;
+        curEngine.rafId = null;
+        if (!curEngine.props.isActive || AppState.currentState !== 'active') return;
         curEngine.rafId = requestAnimationFrame(renderLoop);
-        if (!curEngine.props.isActive) return;
 
         const sim = curEngine.sim;
         const p = curEngine.props;
@@ -431,8 +413,43 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         keyLight.position.x += (tx - keyLight.position.x) * 0.12;
         keyLight.position.y += (ty - keyLight.position.y) * 0.12;
 
-        renderer.render(scene, camera);
-        gl.endFrameEXP();
+        try {
+          renderer.render(scene, camera);
+          gl.endFrameEXP();
+        } catch {
+          // ignore transient GL teardown frame
+        }
+      };
+
+      const scheduleLoop = () => {
+        const curEngine = topEngines.get(deckId);
+        if (curEngine && curEngine.mounted && curEngine.rafId == null) {
+          curEngine.rafId = requestAnimationFrame(renderLoop);
+        }
+      };
+
+      engine.glRefs = {
+        scene,
+        camera,
+        renderer,
+        keyLight,
+        fitCameraToPlate,
+        chassisMat,
+        pocketMat,
+        wheelMat,
+        redBodyMat,
+        slidersTopMat,
+        autoTopMat,
+        slidersTex,
+        autoATex,
+        autoMTex,
+        btnSliders,
+        btnAuto,
+        slidePuck,
+        slideHit,
+        wheelHolder,
+        raycaster: new THREE.Raycaster(),
+        scheduleLoop,
       };
 
       renderLoop();
@@ -529,7 +546,11 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
           }
         }}
       >
-        <GLView style={styles.glView} msaaSamples={4} onContextCreate={onContextCreate} />
+        <GLView
+          style={styles.glView}
+          msaaSamples={Platform.OS === 'ios' ? 2 : 0}
+          onContextCreate={onContextCreate}
+        />
       </View>
     </GestureDetector>
   );

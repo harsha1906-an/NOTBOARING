@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { type ExpoWebGLRenderingContext, GLView } from 'expo-gl';
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { AppState, Platform, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import * as THREE from 'three';
 import { useChassisLight } from '@/components/DynamicLightingChassis';
@@ -89,6 +89,7 @@ interface BottomDeckEngine {
     wheelHolder: THREE.Group;
     galleryHit: THREE.Mesh;
     raycaster: THREE.Raycaster;
+    scheduleLoop: () => void;
   } | null;
 }
 
@@ -192,19 +193,23 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
   }, [deckId, zoomLabel]);
 
   useEffect(() => {
+    const engine = bottomEngines.get(deckId);
+    if (props.isActive && engine?.glRefs && engine.rafId == null) {
+      engine.glRefs.scheduleLoop();
+    }
+  }, [deckId, props.isActive]);
+
+  useEffect(() => {
     return () => {
       const engine = bottomEngines.get(deckId);
       if (engine) {
         engine.mounted = false;
         if (engine.rafId != null) {
           cancelAnimationFrame(engine.rafId);
+          engine.rafId = null;
         }
-        if (engine.glRefs) {
-          engine.glRefs.shutterTex.dispose();
-          engine.glRefs.drumTex.dispose();
-          engine.glRefs.renderer.dispose();
-          engine.glRefs = null;
-        }
+        // Native GLView destroys EAGLContext on removeFromSuperview; avoid post-destroy GL delete calls
+        engine.glRefs = null;
         bottomEngines.delete(deckId);
       }
     };
@@ -405,32 +410,12 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
       pipMesh.position.set(2.42 - 1.28 / 2 - 0.22, 0, 0.29);
       chassisGroup.add(pipMesh);
 
-      engine.glRefs = {
-        scene,
-        camera,
-        renderer,
-        keyLight,
-        fitCameraToPlate,
-        chassisMat,
-        pocketMat,
-        wheelMat,
-        shutterBodyMat,
-        shutterTopMat,
-        drumMat,
-        shutterTex,
-        drumTex,
-        btnShutter,
-        drumHolder,
-        wheelHolder,
-        galleryHit,
-        raycaster: new THREE.Raycaster(),
-      };
-
       const renderLoop = () => {
         const curEngine = bottomEngines.get(deckId);
         if (!curEngine || !curEngine.mounted || !curEngine.glRefs) return;
+        curEngine.rafId = null;
+        if (!curEngine.props.isActive || AppState.currentState !== 'active') return;
         curEngine.rafId = requestAnimationFrame(renderLoop);
-        if (!curEngine.props.isActive) return;
 
         const sim = curEngine.sim;
         const p = curEngine.props;
@@ -474,8 +459,41 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         keyLight.position.x += (tx - keyLight.position.x) * 0.12;
         keyLight.position.y += (ty - keyLight.position.y) * 0.12;
 
-        renderer.render(scene, camera);
-        gl.endFrameEXP();
+        try {
+          renderer.render(scene, camera);
+          gl.endFrameEXP();
+        } catch {
+          // ignore transient GL teardown frame
+        }
+      };
+
+      const scheduleLoop = () => {
+        const curEngine = bottomEngines.get(deckId);
+        if (curEngine && curEngine.mounted && curEngine.rafId == null) {
+          curEngine.rafId = requestAnimationFrame(renderLoop);
+        }
+      };
+
+      engine.glRefs = {
+        scene,
+        camera,
+        renderer,
+        keyLight,
+        fitCameraToPlate,
+        chassisMat,
+        pocketMat,
+        wheelMat,
+        shutterBodyMat,
+        shutterTopMat,
+        drumMat,
+        shutterTex,
+        drumTex,
+        btnShutter,
+        drumHolder,
+        wheelHolder,
+        galleryHit,
+        raycaster: new THREE.Raycaster(),
+        scheduleLoop,
       };
 
       renderLoop();
@@ -573,7 +591,6 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         if (hit === 'shutter') {
           engine.sim.shutterPress = 1;
           haptics.shutterDown();
-          soundEngine.playShutter();
           engine.props.onPressShutter();
         } else if (hit === 'drum') {
           haptics.tick();
@@ -606,7 +623,11 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
           }
         }}
       >
-        <GLView style={styles.glView} msaaSamples={4} onContextCreate={onContextCreate} />
+        <GLView
+          style={styles.glView}
+          msaaSamples={Platform.OS === 'ios' ? 2 : 0}
+          onContextCreate={onContextCreate}
+        />
 
         {/* Live photo thumbnail projected cleanly inside the 3D beveled circular gallery socket */}
         {galleryRect && latestThumb ? (

@@ -5,6 +5,7 @@ import {
   MipmapMode,
   Skia,
   type SkImage,
+  type SkPaint,
   type SkRuntimeEffect,
   TileMode,
 } from '@shopify/react-native-skia';
@@ -35,6 +36,7 @@ import {
 import { SkiaCamera, type SkiaCameraRef } from 'react-native-vision-camera-skia';
 import { createSynchronizable, scheduleOnRN } from 'react-native-worklets';
 import { DynamicLightingChassis } from '@/components/DynamicLightingChassis';
+import { HardwareErrorBoundary } from '@/components/HardwareErrorBoundary';
 import { PolaroidReviewModal } from '@/components/PolaroidReviewModal';
 import { TactileButton } from '@/components/TactileButton';
 import { ThreeBottomDeck } from '@/components/ThreeBottomDeck';
@@ -293,51 +295,63 @@ export default function CameraScreen() {
     vignetteStrength,
   ]);
 
-  // Apply real VisionCamera v5 hardware Focus, Shutter, ISO & White Balance locks
+  // Apply real VisionCamera v5 hardware Focus, Shutter, ISO & White Balance locks cleanly (throttled)
+  const wasManualRef = useRef(false);
   useEffect(() => {
-    const ctrl = skiaCameraRef.current?.controller;
-    if (!ctrl || !ctrl.isConnected) return;
+    if (!isScreenFocused || !isAppActive) return;
 
-    if (!manual.isManual) {
-      ctrl.resetFocus().catch(() => {});
-      if (ctrl.device.supportsExposureBias) {
-        ctrl.setExposureBias(0).catch(() => {});
+    const timer = setTimeout(() => {
+      const ctrl = skiaCameraRef.current?.controller;
+      if (!ctrl || !ctrl.isConnected || ctrl.isSuspended) return;
+
+      if (!manual.isManual) {
+        if (wasManualRef.current) {
+          wasManualRef.current = false;
+          ctrl.resetFocus().catch(() => {});
+          if (ctrl.device.supportsExposureBias) {
+            ctrl.setExposureBias(0).catch(() => {});
+          }
+        }
+        return;
       }
-      return;
-    }
 
-    if (manual.focusLocked && ctrl.device.supportsFocusLocking) {
-      ctrl.setFocusLocked(Math.max(0, Math.min(1, manual.focusPosition))).catch(() => {});
-    }
+      wasManualRef.current = true;
 
-    if (manual.exposureLocked && ctrl.device.supportsExposureLocking) {
-      const clamped = clampManualExposureForDevice(manual.shutterSpeed, manual.iso, ctrl);
-      ctrl.setExposureLocked(clamped.duration, clamped.iso).catch(() => {});
-    } else if (ctrl.device.supportsExposureBias) {
-      const bias = manual.exposureLocked
-        ? computeFallbackExposureBias(
-            manual,
-            ctrl.device.minExposureBias,
-            ctrl.device.maxExposureBias,
-          )
-        : Math.max(
-            ctrl.device.minExposureBias,
-            Math.min(ctrl.device.maxExposureBias, manual.exposureBias),
-          );
-      ctrl.setExposureBias(bias).catch(() => {});
-    }
-
-    if (manual.wbLocked && ctrl.device.supportsWhiteBalanceLocking) {
-      try {
-        const gains = ctrl.convertWhiteBalanceTemperatureAndTintValues({
-          temperature: manual.wbTemperature,
-          tint: manual.wbTint,
-        });
-        ctrl.setWhiteBalanceLocked(gains).catch(() => {});
-      } catch {
-        // unsupported WB conversion range
+      if (manual.focusLocked && ctrl.device.supportsFocusLocking) {
+        ctrl.setFocusLocked(Math.max(0, Math.min(1, manual.focusPosition))).catch(() => {});
       }
-    }
+
+      if (manual.exposureLocked && ctrl.device.supportsExposureLocking) {
+        const clamped = clampManualExposureForDevice(manual.shutterSpeed, manual.iso, ctrl);
+        ctrl.setExposureLocked(clamped.duration, clamped.iso).catch(() => {});
+      } else if (ctrl.device.supportsExposureBias) {
+        const bias = manual.exposureLocked
+          ? computeFallbackExposureBias(
+              manual,
+              ctrl.device.minExposureBias,
+              ctrl.device.maxExposureBias,
+            )
+          : Math.max(
+              ctrl.device.minExposureBias,
+              Math.min(ctrl.device.maxExposureBias, manual.exposureBias),
+            );
+        ctrl.setExposureBias(bias).catch(() => {});
+      }
+
+      if (manual.wbLocked && ctrl.device.supportsWhiteBalanceLocking) {
+        try {
+          const gains = ctrl.convertWhiteBalanceTemperatureAndTintValues({
+            temperature: manual.wbTemperature,
+            tint: manual.wbTint,
+          });
+          ctrl.setWhiteBalanceLocked(gains).catch(() => {});
+        } catch {
+          // unsupported WB conversion range
+        }
+      }
+    }, 60);
+
+    return () => clearTimeout(timer);
   }, [
     manual,
     isScreenFocused,
@@ -351,131 +365,157 @@ export default function CameraScreen() {
       render: (onDraw: (state: { canvas: any; frameTexture: SkImage }) => void) => void,
     ) => {
       'worklet';
-      const g = globalThis as {
-        __nbFrameIdx?: number;
-        __nbCamEffect?: SkRuntimeEffect | null;
-        __nbCamLutVersion?: number;
-        __nbCamLutImg?: SkImage | null;
-      };
+      try {
+        const g = globalThis as {
+          __nbFrameIdx?: number;
+          __nbCamEffect?: SkRuntimeEffect | null;
+          __nbCamPaint?: SkPaint | null;
+          __nbCamLutVersion?: number;
+          __nbCamLutImg?: SkImage | null;
+        };
 
-      const idx = (g.__nbFrameIdx ?? 0) + 1;
-      g.__nbFrameIdx = idx;
+        const idx = (g.__nbFrameIdx ?? 0) + 1;
+        g.__nbFrameIdx = idx;
 
-      const params = renderParamsSync.getDirty();
+        const params = renderParamsSync.getDirty();
 
-      // Compile SkSL shader directly inside VisionCamera worklet runtime once
-      if (g.__nbCamEffect === undefined) {
-        g.__nbCamEffect = Skia.RuntimeEffect.Make(MASTER_CAMERA_SKSL);
-      }
-
-      // Build/update 3D LUT strip SkImage inside VisionCamera worklet runtime whenever LUT switches
-      if (g.__nbCamLutVersion !== params.lutVersion && params.lutRgba.length > 0) {
-        const bytes = new Uint8Array(params.lutRgba);
-        const skData = Skia.Data.fromBytes(bytes);
-        const img = Skia.Image.MakeImage(
-          {
-            width: params.lutSize * params.lutSize,
-            height: params.lutSize,
-            alphaType: AlphaType.Opaque,
-            colorType: ColorType.RGBA_8888,
-          },
-          skData,
-          params.lutSize * params.lutSize * 4,
-        );
-        if (g.__nbCamLutImg) {
-          g.__nbCamLutImg.dispose();
+        // Compile SkSL shader once per worklet runtime
+        if (g.__nbCamEffect === undefined) {
+          g.__nbCamEffect = Skia.RuntimeEffect.Make(MASTER_CAMERA_SKSL);
         }
-        g.__nbCamLutImg = img;
-        g.__nbCamLutVersion = params.lutVersion;
-      }
+        if (!g.__nbCamPaint) {
+          g.__nbCamPaint = Skia.Paint();
+        }
 
-      // Sample luminance histogram every 8th frame
-      if (params.showHist > 0.5 && idx % 8 === 0 && frame.hasPixelBuffer) {
+        // Update 3D LUT strip SkImage safely only after replacement succeeds
+        if (g.__nbCamLutVersion !== params.lutVersion && params.lutRgba.length > 0) {
+          try {
+            const bytes = new Uint8Array(params.lutRgba);
+            const skData = Skia.Data.fromBytes(bytes);
+            const img = Skia.Image.MakeImage(
+              {
+                width: params.lutSize * params.lutSize,
+                height: params.lutSize,
+                alphaType: AlphaType.Opaque,
+                colorType: ColorType.RGBA_8888,
+              },
+              skData,
+              params.lutSize * params.lutSize * 4,
+            );
+            if (img) {
+              const old = g.__nbCamLutImg;
+              g.__nbCamLutImg = img;
+              g.__nbCamLutVersion = params.lutVersion;
+              if (old) old.dispose();
+            }
+          } catch {
+            // keep previous LUT texture if transient allocation fails
+          }
+        }
+
+        // Sample luminance histogram lightly every 20th frame
+        if (params.showHist > 0.5 && idx % 20 === 0 && frame.hasPixelBuffer) {
+          try {
+            let bytes: Uint8Array | null = null;
+            let stride = 1;
+            if (frame.isPlanar) {
+              const planes = frame.getPlanes();
+              if (planes.length > 0) {
+                bytes = new Uint8Array(planes[0].getPixelBuffer());
+                stride = 1;
+              }
+            } else {
+              bytes = new Uint8Array(frame.getPixelBuffer());
+              stride = 4;
+            }
+            if (bytes && bytes.length > 256) {
+              const bins = new Array(24).fill(0);
+              const totalSamples = 144;
+              const step = Math.max(stride, Math.floor(bytes.length / totalSamples));
+              let maxBin = 1;
+              for (let p = 0; p < bytes.length; p += step) {
+                const lumaByte =
+                  stride === 4
+                    ? Math.round(0.21 * bytes[p] + 0.72 * bytes[p + 1] + 0.07 * bytes[p + 2])
+                    : bytes[p];
+                const b = Math.min(23, Math.floor((lumaByte / 256) * 24));
+                bins[b] += 1;
+                if (bins[b] > maxBin) maxBin = bins[b];
+              }
+              for (let b = 0; b < 24; b++) {
+                bins[b] /= maxBin;
+              }
+              scheduleOnRN(setHistogramBins, bins);
+            }
+          } catch {
+            // ignore non-CPU frames
+          }
+        }
+
+        const effect = g.__nbCamEffect;
+        const lutTex = g.__nbCamLutImg;
+        const cachedPaint = g.__nbCamPaint;
+        const phase = (idx * 1.4) % 14.0;
+        const seed = (idx % 97) / 97.0;
+
+        render(({ canvas, frameTexture }) => {
+          if (!effect || !lutTex || !cachedPaint) {
+            canvas.drawImage(frameTexture, 0, 0);
+            return;
+          }
+          const fw = frameTexture.width();
+          const fh = frameTexture.height();
+          let imageShader: ReturnType<SkImage['makeShaderOptions']> | null = null;
+          let lutShader: ReturnType<SkImage['makeShaderOptions']> | null = null;
+          let shader: ReturnType<SkRuntimeEffect['makeShaderWithChildren']> | null = null;
+          try {
+            imageShader = frameTexture.makeShaderOptions(
+              TileMode.Clamp,
+              TileMode.Clamp,
+              FilterMode.Linear,
+              MipmapMode.None,
+            );
+            lutShader = lutTex.makeShaderOptions(
+              TileMode.Clamp,
+              TileMode.Clamp,
+              FilterMode.Linear,
+              MipmapMode.None,
+            );
+            shader = effect.makeShaderWithChildren(
+              buildMasterShaderUniforms({
+                lutSize: params.lutSize,
+                lutIntensity: params.lutIntensity,
+                warmth: params.warmth,
+                contrast: params.contrast,
+                exposureTrim: params.exposureTrim,
+                apertureBlur: params.apertureBlur,
+                vignetteStrength: params.vignetteStrength,
+                frameWidth: fw,
+                frameHeight: fh,
+                grainAmount: params.grain,
+                grainSeed: seed,
+                showPeaking: params.showPeaking,
+                showZebras: params.showZebras,
+                zebraPhase: phase,
+              }),
+              [imageShader, lutShader],
+            );
+            cachedPaint.setShader(shader);
+            // MUST use drawRect so Skia evaluates our RuntimeEffect shader instead of ignoring paint.getShader()
+            canvas.drawRect(Skia.XYWHRect(0, 0, fw, fh), cachedPaint);
+          } finally {
+            shader?.dispose();
+            lutShader?.dispose();
+            imageShader?.dispose();
+          }
+        });
+      } finally {
         try {
-          let bytes: Uint8Array | null = null;
-          let stride = 1;
-          if (frame.isPlanar) {
-            const planes = frame.getPlanes();
-            if (planes.length > 0) {
-              bytes = new Uint8Array(planes[0].getPixelBuffer());
-              stride = 1;
-            }
-          } else {
-            bytes = new Uint8Array(frame.getPixelBuffer());
-            stride = 4;
-          }
-          if (bytes && bytes.length > 256) {
-            const bins = new Array(24).fill(0);
-            const totalSamples = 180;
-            const step = Math.max(stride, Math.floor(bytes.length / totalSamples));
-            let maxBin = 1;
-            for (let p = 0; p < bytes.length; p += step) {
-              const lumaByte =
-                stride === 4
-                  ? Math.round(0.21 * bytes[p] + 0.72 * bytes[p + 1] + 0.07 * bytes[p + 2])
-                  : bytes[p];
-              const b = Math.min(23, Math.floor((lumaByte / 256) * 24));
-              bins[b] += 1;
-              if (bins[b] > maxBin) maxBin = bins[b];
-            }
-            const normalized = bins.map((v) => v / maxBin);
-            scheduleOnRN(setHistogramBins, normalized);
-          }
+          frame.dispose();
         } catch {
-          // ignore non-CPU frames
+          // ignore if already disposed
         }
       }
-
-      const effect = g.__nbCamEffect;
-      const lutTex = g.__nbCamLutImg;
-      const phase = (idx * 1.4) % 14.0;
-      const seed = (idx % 97) / 97.0;
-
-      render(({ canvas, frameTexture }) => {
-        if (!effect || !lutTex) {
-          canvas.drawImage(frameTexture, 0, 0);
-          return;
-        }
-        const fw = frameTexture.width();
-        const fh = frameTexture.height();
-        const imageShader = frameTexture.makeShaderOptions(
-          TileMode.Clamp,
-          TileMode.Clamp,
-          FilterMode.Linear,
-          MipmapMode.None,
-        );
-        const lutShader = lutTex.makeShaderOptions(
-          TileMode.Clamp,
-          TileMode.Clamp,
-          FilterMode.Linear,
-          MipmapMode.None,
-        );
-        const shader = effect.makeShaderWithChildren(
-          buildMasterShaderUniforms({
-            lutSize: params.lutSize,
-            lutIntensity: params.lutIntensity,
-            warmth: params.warmth,
-            contrast: params.contrast,
-            exposureTrim: params.exposureTrim,
-            apertureBlur: params.apertureBlur,
-            vignetteStrength: params.vignetteStrength,
-            frameWidth: fw,
-            frameHeight: fh,
-            grainAmount: params.grain,
-            grainSeed: seed,
-            showPeaking: params.showPeaking,
-            showZebras: params.showZebras,
-            zebraPhase: phase,
-          }),
-          [imageShader, lutShader],
-        );
-        const paint = Skia.Paint();
-        paint.setShader(shader);
-        // MUST use drawRect so Skia evaluates our RuntimeEffect shader instead of ignoring paint.getShader()
-        canvas.drawRect(Skia.XYWHRect(0, 0, fw, fh), paint);
-      });
-
-      frame.dispose();
     },
     [renderParamsSync],
   );
@@ -555,6 +595,7 @@ export default function CameraScreen() {
   const executeCapture = useCallback(async () => {
     if (isCapturing || !activeLutStrip) return;
     setIsCapturing(true);
+    soundEngine.playShutter();
     try {
       const record = await captureAndProcessPhoto({
         photoOutput: jpegOutput,
@@ -609,7 +650,6 @@ export default function CameraScreen() {
       if (remaining <= 0) {
         clearInterval(timer);
         setCountdown(null);
-        soundEngine.playShutter();
         executeCapture();
       } else {
         haptics.tick();
@@ -855,7 +895,8 @@ export default function CameraScreen() {
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
         {/* TOP 3D THREE.JS HARDWARE DECK */}
         <View style={styles.topDeck}>
-          <ThreeTopDeck
+          <HardwareErrorBoundary fallbackLabel="Top Hardware Deck">
+            <ThreeTopDeck
             skin={skin}
             isActive={isScreenFocused && isAppActive}
             lutIndex={activeLutIndex}
@@ -890,6 +931,7 @@ export default function CameraScreen() {
               showToast(nextTop ? 'SUPERRAW .DNG + LUT' : 'GRADED .JPG');
             }}
           />
+          </HardwareErrorBoundary>
         </View>
 
         {/* CARVED RECESSED VIEWFINDER */}
@@ -906,26 +948,29 @@ export default function CameraScreen() {
           <GestureDetector gesture={viewfinderGesture}>
             <View style={styles.viewfinderInner}>
               {device ? (
-                <SkiaCamera
-                  ref={skiaCameraRef}
-                  style={StyleSheet.absoluteFill}
-                  device={device}
-                  isActive={isScreenFocused && isAppActive}
-                  outputs={activeOutputs}
-                  constraints={constraints}
-                  zoom={zoom}
-                  exposure={
-                    manual.isManual && manual.exposureLocked ? undefined : manual.exposureBias
-                  }
-                  torchMode="off"
-                  onFrame={onFrame}
-                  warnIfRenderSkipped={false}
-                  onSessionConfigSelected={() => setSessionTick((t) => t + 1)}
-                  onError={(err) => {
-                    console.warn('Camera session error:', err);
-                    if (!rawSessionDisabled) setRawSessionDisabled(true);
-                  }}
-                />
+                <HardwareErrorBoundary fallbackLabel="Viewfinder Sensor">
+                  <SkiaCamera
+                    ref={skiaCameraRef}
+                    style={StyleSheet.absoluteFill}
+                    device={device}
+                    isActive={isScreenFocused && isAppActive}
+                    enablePreviewSizedOutputBuffers={true}
+                    outputs={activeOutputs}
+                    constraints={constraints}
+                    zoom={zoom}
+                    exposure={
+                      manual.isManual && manual.exposureLocked ? undefined : manual.exposureBias
+                    }
+                    torchMode="off"
+                    onFrame={onFrame}
+                    warnIfRenderSkipped={false}
+                    onSessionConfigSelected={() => setSessionTick((t) => t + 1)}
+                    onError={(err) => {
+                      console.warn('Camera session error:', err);
+                      if (!rawSessionDisabled) setRawSessionDisabled(true);
+                    }}
+                  />
+                </HardwareErrorBoundary>
               ) : (
                 <View style={styles.noDevice}>
                   <Text style={{ color: '#888' }}>Sensor Standby</Text>
@@ -1139,7 +1184,8 @@ export default function CameraScreen() {
 
         {/* BOTTOM 3D THREE.JS HARDWARE DECK */}
         <View style={styles.bottomDeck}>
-          <ThreeBottomDeck
+          <HardwareErrorBoundary fallbackLabel="Bottom Hardware Deck">
+            <ThreeBottomDeck
             skin={skin}
             isActive={isScreenFocused && isAppActive}
             zoomLabel={zoomStops[currentZoomIndex]?.label ?? '1'}
@@ -1176,6 +1222,7 @@ export default function CameraScreen() {
             onBlueChange={blueConfig.onChange}
             onTapBlueMode={cycleBlueWheelMode}
           />
+          </HardwareErrorBoundary>
         </View>
 
         <PolaroidReviewModal

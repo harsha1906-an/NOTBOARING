@@ -64,6 +64,7 @@ export function CameraStoreProvider({ children }: { children: React.ReactNode })
 
   // Cache compiled Skia LUT strip textures by LUT id
   const lutStripCacheRef = useRef<Map<string, SkImage>>(new Map());
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -120,7 +121,12 @@ export function CameraStoreProvider({ children }: { children: React.ReactNode })
       if (patch.soundEnabled !== undefined) {
         soundEngine.setEnabled(patch.soundEnabled);
       }
-      saveSettings(next).catch(() => {});
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = setTimeout(() => {
+        saveSettings(next).catch(() => {});
+      }, 280);
       return next;
     });
 

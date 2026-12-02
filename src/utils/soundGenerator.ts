@@ -19,8 +19,8 @@ function encodeWavPcm16(samples: Float32Array, sampleRate = SAMPLE_RATE): Uint8A
   view.setUint32(4, 36 + dataBytes, true);
   writeAscii(view, 8, 'WAVE');
   writeAscii(view, 12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
   view.setUint16(22, 1, true); // mono
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * 2, true);
@@ -39,97 +39,118 @@ function encodeWavPcm16(samples: Float32Array, sampleRate = SAMPLE_RATE): Uint8A
   return new Uint8Array(buffer);
 }
 
-/** Deterministic pseudo-random noise for crisp transient synthesis */
-function createRng(seed: number): () => number {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return (s / 4294967296) * 2 - 1;
-  };
+/** Triangle oscillator matching WebAudio `osc.type = 'triangle'` cleanly */
+function triangle(phaseRad: number): number {
+  const norm = ((phaseRad / (Math.PI * 2)) % 1 + 1) % 1;
+  return 1 - 4 * Math.abs(norm - 0.5);
 }
 
 /**
- * Synthesizes a two-stage mechanical focal-plane camera shutter click (curtain open + close).
+ * Synthesizes a clean two-stage precision mechanical leaf-shutter click (without noisy static hiss).
  */
 export function generateShutterWav(variantSeed = 1): Uint8Array {
-  const durationSec = 0.085;
+  const durationSec = 0.068;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
-  const rand = createRng(918273 + variantSeed * 7919);
+
+  let phase1 = 0;
+  let phase2 = 0;
+  const startFreq1 = 560 + variantSeed * 22;
 
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    // Stage 1: sharp initial mechanical snap (t=0..18ms)
-    const env1 = Math.exp(-t * 210);
-    const body1 = Math.sin(2 * Math.PI * (195 + variantSeed * 7) * t) * 0.45;
-    const snap1 = rand() * 0.55;
+    const dt = 1 / SAMPLE_RATE;
 
-    // Stage 2: secondary curtain thud at 28ms
-    const t2 = t - 0.028;
+    // Blade open snap: fast exponential pitch drop + warm body
+    const freq1 = 92 + (startFreq1 - 92) * Math.exp(-t * 210);
+    phase1 += Math.PI * 2 * freq1 * dt;
+    const env1 = Math.exp(-t * 175) * (1 - Math.exp(-t * 2400));
+    const transient1 = Math.exp(-t * 720) * Math.sin(2 * Math.PI * 1950 * t) * 0.25;
+    const stage1 = (triangle(phase1) * 0.7 + transient1) * env1;
+
+    // Curtain return damped click at 26ms
     let stage2 = 0;
+    const t2 = t - 0.026;
     if (t2 > 0) {
-      const env2 = Math.exp(-t2 * 165);
-      const body2 = Math.sin(2 * Math.PI * 140 * t2) * 0.5;
-      const snap2 = rand() * 0.35;
-      stage2 = (body2 + snap2) * env2 * 0.72;
+      const freq2 = 74 + 260 * Math.exp(-t2 * 240);
+      phase2 += Math.PI * 2 * freq2 * dt;
+      const env2 = Math.exp(-t2 * 195) * (1 - Math.exp(-t2 * 2200));
+      stage2 = triangle(phase2) * env2 * 0.52;
     }
 
-    out[i] = Math.max(-0.95, Math.min(0.95, (body1 + snap1) * env1 * 0.85 + stage2));
+    // Fade trailing tail cleanly to zero so no DC pop occurs
+    const tailFade = i > len - 120 ? (len - i) / 120 : 1;
+    out[i] = Math.max(-0.92, Math.min(0.92, (stage1 * 0.72 + stage2 * 0.6) * tailFade));
   }
   return encodeWavPcm16(out);
 }
 
 /**
- * Synthesizes a crisp, subtle physical dial detent tick.
+ * Matches the web demo's clean WebAudio triangle ratchet sweep (1450Hz -> 110Hz, ~26ms, zero static).
  */
 export function generateDialTickWav(): Uint8Array {
-  const durationSec = 0.018;
+  const durationSec = 0.026;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
-  const rand = createRng(44117);
+
+  let phase = 0;
+  const dt = 1 / SAMPLE_RATE;
 
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    const env = Math.exp(-t * 420);
-    const ping = Math.sin(2 * Math.PI * 1850 * t) * 0.38 + Math.sin(2 * Math.PI * 620 * t) * 0.32;
-    const grit = rand() * 0.25;
-    out[i] = (ping + grit) * env * 0.55;
+    // Exponential frequency glide matching WebAudio `exponentialRampToValueAtTime`
+    const freq = 110 * Math.pow(1450 / 110, Math.max(0, 1 - t / 0.022));
+    phase += Math.PI * 2 * freq * dt;
+    const attack = Math.min(1, t / 0.0012);
+    const decay = Math.exp(-t * 185);
+    const tailFade = i > len - 80 ? (len - i) / 80 : 1;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.38;
   }
   return encodeWavPcm16(out);
 }
 
 /**
- * Synthesizes a tactile toggle switch clack.
+ * Matches the web demo's clean tactile resin switch clack (460Hz -> 85Hz triangle sweep, ~42ms).
  */
 export function generateSwitchWav(): Uint8Array {
-  const durationSec = 0.032;
+  const durationSec = 0.044;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
-  const rand = createRng(77331);
+
+  let phase = 0;
+  const dt = 1 / SAMPLE_RATE;
 
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    const env = Math.exp(-t * 280);
-    const thock = Math.sin(2 * Math.PI * 410 * t) * 0.5 + Math.sin(2 * Math.PI * 1240 * t) * 0.25;
-    out[i] = (thock + rand() * 0.25) * env * 0.65;
+    const freq = 85 * Math.pow(460 / 85, Math.max(0, 1 - t / 0.036));
+    phase += Math.PI * 2 * freq * dt;
+    const attack = Math.min(1, t / 0.0015);
+    const decay = Math.exp(-t * 125);
+    const tailFade = i > len - 100 ? (len - i) / 100 : 1;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.45;
   }
   return encodeWavPcm16(out);
 }
 
 /**
- * Synthesizes a soft two-tone focus lock confirmation beep.
+ * Subtle mechanical focus-confirmation micro-tap (replaces jarring high-pitched dual beep).
  */
 export function generateFocusLockWav(): Uint8Array {
-  const durationSec = 0.09;
+  const durationSec = 0.022;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
 
+  let phase = 0;
+  const dt = 1 / SAMPLE_RATE;
+
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    const tone1 = t < 0.04 ? Math.sin(2 * Math.PI * 1320 * t) * Math.exp(-t * 45) : 0;
-    const t2 = t - 0.036;
-    const tone2 = t2 >= 0 ? Math.sin(2 * Math.PI * 1760 * t2) * Math.exp(-t2 * 55) : 0;
-    out[i] = (tone1 + tone2) * 0.28;
+    const freq = 220 * Math.pow(820 / 220, Math.max(0, 1 - t / 0.018));
+    phase += Math.PI * 2 * freq * dt;
+    const attack = Math.min(1, t / 0.001);
+    const decay = Math.exp(-t * 210);
+    const tailFade = i > len - 64 ? (len - i) / 64 : 1;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.24;
   }
   return encodeWavPcm16(out);
 }
