@@ -1,0 +1,675 @@
+import { Image } from 'expo-image';
+import { type ExpoWebGLRenderingContext, GLView } from 'expo-gl';
+import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import * as THREE from 'three';
+import { useChassisLight } from '@/components/DynamicLightingChassis';
+import { haptics } from '@/services/haptics';
+import { soundEngine } from '@/services/soundEngine';
+import type { CameraSkin } from '@/types/camera';
+import {
+  build3DCapCylinder,
+  buildCircleHole,
+  buildCrispGearGeometry,
+  buildRoundedRectHole,
+  buildRoundedRectShape,
+  createExpoThreeRenderer,
+} from '@/utils/threeHardwareBuilder';
+import {
+  createCircleCapTexture,
+  createDrumLabelTexture,
+  createMicroGrainDataTexture,
+} from '@/utils/threeTextures';
+
+const DRUM_LABELS = ['0.5', '1', '2', '5', '8'];
+const TEETH = 28;
+const WHEEL_STEP_RAD = (Math.PI * 2) / TEETH;
+const PLATE_W = 6.95;
+const PLATE_H = 3.12;
+
+function getDrumAngleForLabel(label: string): number {
+  const idx = Math.max(0, DRUM_LABELS.indexOf(label));
+  return ((idx + 0.5) / DRUM_LABELS.length) * Math.PI * 2;
+}
+
+interface ThreeBottomDeckProps {
+  skin: CameraSkin;
+  isActive: boolean;
+  zoomLabel: string;
+  latestThumb?: string;
+  isCapturing: boolean;
+  countdown: number | null;
+  blueValue: number;
+  blueMin: number;
+  blueMax: number;
+  blueStep: number;
+  onNextZoom: () => void;
+  onPrevZoom: () => void;
+  onPressGallery: () => void;
+  onLongPressGallery: () => void;
+  onPressShutter: () => void;
+  onBlueChange: (nextVal: number) => void;
+  onTapBlueMode: () => void;
+}
+
+interface BottomDeckEngine {
+  props: ThreeBottomDeckProps;
+  layoutSize: { width: number; height: number };
+  mounted: boolean;
+  rafId: number | null;
+  sim: {
+    wheelAngle: number;
+    wheelVelocity: number;
+    draggingWheel: boolean;
+    lastWheelDetent: number;
+    drumAngle: number;
+    drumTargetAngle: number;
+    drumDragAccum: number;
+    draggingDrum: boolean;
+    lastPanY: number;
+    shutterPress: number;
+  };
+  glRefs: {
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    renderer: THREE.WebGLRenderer;
+    keyLight: THREE.DirectionalLight;
+    fitCameraToPlate: (c: THREE.PerspectiveCamera, w: number, h: number) => void;
+    chassisMat: THREE.MeshPhysicalMaterial;
+    pocketMat: THREE.MeshPhysicalMaterial;
+    wheelMat: THREE.MeshPhysicalMaterial;
+    shutterBodyMat: THREE.MeshPhysicalMaterial;
+    shutterTopMat: THREE.MeshPhysicalMaterial;
+    drumMat: THREE.MeshPhysicalMaterial;
+    shutterTex: THREE.DataTexture;
+    drumTex: THREE.DataTexture;
+    btnShutter: THREE.Group;
+    drumHolder: THREE.Group;
+    wheelHolder: THREE.Group;
+    galleryHit: THREE.Mesh;
+    raycaster: THREE.Raycaster;
+  } | null;
+}
+
+const bottomEngines = new Map<string, BottomDeckEngine>();
+
+function hitTestBottomDeck(
+  engine: BottomDeckEngine | undefined,
+  localX: number,
+  localY: number,
+): 'drum' | 'gallery' | 'shutter' | 'wheel' | null {
+  if (!engine?.glRefs) return null;
+  const { width, height } = engine.layoutSize;
+  if (width <= 0 || height <= 0) return null;
+
+  const ndc = new THREE.Vector2((localX / width) * 2 - 1, -(localY / height) * 2 + 1);
+  const refs = engine.glRefs;
+  refs.raycaster.setFromCamera(ndc, refs.camera);
+
+  const hits = refs.raycaster.intersectObjects(
+    [refs.drumHolder, refs.galleryHit, refs.btnShutter, refs.wheelHolder],
+    true,
+  );
+  for (const hit of hits) {
+    let obj: THREE.Object3D | null = hit.object;
+    while (obj) {
+      const ctrl = obj.userData?.control as 'drum' | 'gallery' | 'shutter' | 'wheel' | undefined;
+      if (ctrl) return ctrl;
+      obj = obj.parent;
+    }
+  }
+  return null;
+}
+
+export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
+  const { skin, zoomLabel, latestThumb, countdown } = props;
+  const deckId = useId();
+  const lightVecSV = useChassisLight();
+  const [layoutSize, setLayoutSize] = useState({ width: 360, height: 146 });
+  const [galleryRect, setGalleryRect] = useState<{ left: number; top: number; size: number } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    let engine = bottomEngines.get(deckId);
+    if (!engine) {
+      const initAngle = getDrumAngleForLabel(props.zoomLabel);
+      engine = {
+        props,
+        layoutSize,
+        mounted: true,
+        rafId: null,
+        sim: {
+          wheelAngle: 0,
+          wheelVelocity: 0,
+          draggingWheel: false,
+          lastWheelDetent: 0,
+          drumAngle: initAngle,
+          drumTargetAngle: initAngle,
+          drumDragAccum: 0,
+          draggingDrum: false,
+          lastPanY: 0,
+          shutterPress: 0,
+        },
+        glRefs: null,
+      };
+      bottomEngines.set(deckId, engine);
+    } else {
+      engine.props = props;
+      engine.layoutSize = layoutSize;
+    }
+  });
+
+  const updateGalleryOverlayRect = useCallback(
+    (camera: THREE.PerspectiveCamera, width: number, height: number) => {
+      if (width <= 0 || height <= 0) return;
+      const center = new THREE.Vector3(-2.42, -0.7, -0.18).project(camera);
+      const edge = new THREE.Vector3(-2.42 + 0.48, -0.7, -0.18).project(camera);
+      const cx = (center.x * 0.5 + 0.5) * width;
+      const cy = (-center.y * 0.5 + 0.5) * height;
+      const ex = (edge.x * 0.5 + 0.5) * width;
+      const radiusPx = Math.abs(ex - cx);
+      const size = Math.max(24, radiusPx * 2);
+      setGalleryRect({
+        left: cx - size / 2,
+        top: cy - size / 2,
+        size,
+      });
+    },
+    [],
+  );
+
+  // Update drum target angle whenever zoomLabel changes
+  useEffect(() => {
+    const engine = bottomEngines.get(deckId);
+    if (!engine) return;
+    const target = getDrumAngleForLabel(zoomLabel);
+    const current = engine.sim.drumTargetAngle;
+    let diff = (target - (current % (Math.PI * 2)) + Math.PI * 3) % (Math.PI * 2) - Math.PI;
+    if (Math.abs(diff) < 0.001) diff = 0;
+    engine.sim.drumTargetAngle = current + diff;
+  }, [deckId, zoomLabel]);
+
+  useEffect(() => {
+    return () => {
+      const engine = bottomEngines.get(deckId);
+      if (engine) {
+        engine.mounted = false;
+        if (engine.rafId != null) {
+          cancelAnimationFrame(engine.rafId);
+        }
+        if (engine.glRefs) {
+          engine.glRefs.shutterTex.dispose();
+          engine.glRefs.drumTex.dispose();
+          engine.glRefs.renderer.dispose();
+          engine.glRefs = null;
+        }
+        bottomEngines.delete(deckId);
+      }
+    };
+  }, [deckId]);
+
+  // Keep materials synced with active skin
+  useEffect(() => {
+    const refs = bottomEngines.get(deckId)?.glRefs;
+    if (!refs) return;
+
+    refs.scene.background = new THREE.Color(skin.bodyBg);
+    refs.chassisMat.color.set(skin.bodyBg);
+    refs.chassisMat.metalness = skin.isMetallic ? 0.42 : 0.05;
+    refs.chassisMat.roughness = skin.isMetallic ? 0.34 : 0.6;
+    refs.chassisMat.needsUpdate = true;
+
+    refs.pocketMat.color.set(skin.pocketDark);
+    refs.pocketMat.needsUpdate = true;
+
+    refs.wheelMat.color.set(skin.wheelVertical);
+    refs.wheelMat.needsUpdate = true;
+
+    refs.shutterBodyMat.color.set(skin.shutterCore);
+    refs.shutterBodyMat.needsUpdate = true;
+
+    refs.shutterTex.dispose();
+    refs.drumTex.dispose();
+    refs.shutterTex = createCircleCapTexture('plus', skin.shutterCore);
+    refs.drumTex = createDrumLabelTexture(skin.accent);
+    refs.shutterTopMat.map = refs.shutterTex;
+    refs.shutterTopMat.needsUpdate = true;
+    refs.drumMat.map = refs.drumTex;
+    refs.drumMat.needsUpdate = true;
+  }, [deckId, skin]);
+
+  useEffect(() => {
+    const refs = bottomEngines.get(deckId)?.glRefs;
+    if (!refs) return;
+    refs.fitCameraToPlate(refs.camera, PLATE_W, PLATE_H);
+  }, [deckId, layoutSize.height, layoutSize.width]);
+
+  const onContextCreate = useCallback(
+    (gl: ExpoWebGLRenderingContext) => {
+      const engine = bottomEngines.get(deckId);
+      if (!engine) return;
+      const cur = engine.props;
+      const { renderer, scene, keyLight, fitCameraToPlate } = createExpoThreeRenderer(
+        gl,
+        cur.skin.bodyBg,
+      );
+
+      const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 100);
+      fitCameraToPlate(camera, PLATE_W, PLATE_H);
+      updateGalleryOverlayRect(camera, engine.layoutSize.width, engine.layoutSize.height);
+
+      const microGrainTex = createMicroGrainDataTexture();
+
+      const chassisMat = new THREE.MeshPhysicalMaterial({
+        color: cur.skin.bodyBg,
+        roughness: cur.skin.isMetallic ? 0.34 : 0.6,
+        metalness: cur.skin.isMetallic ? 0.42 : 0.05,
+        bumpMap: microGrainTex,
+        bumpScale: 0.008,
+        clearcoat: cur.skin.isMetallic ? 0.3 : 0.08,
+      });
+
+      const pocketMat = new THREE.MeshPhysicalMaterial({
+        color: cur.skin.pocketDark,
+        roughness: 0.72,
+        metalness: 0.04,
+        bumpMap: microGrainTex,
+        bumpScale: 0.01,
+      });
+
+      const shutterBodyMat = new THREE.MeshPhysicalMaterial({
+        color: cur.skin.shutterCore,
+        roughness: 0.28,
+        metalness: 0.12,
+        clearcoat: 0.58,
+        clearcoatRoughness: 0.2,
+      });
+
+      const shutterTex = createCircleCapTexture('plus', cur.skin.shutterCore);
+      const shutterTopMat = new THREE.MeshPhysicalMaterial({
+        map: shutterTex,
+        roughness: 0.28,
+        metalness: 0.12,
+        clearcoat: 0.58,
+      });
+
+      const drumTex = createDrumLabelTexture(cur.skin.accent);
+      const drumMat = new THREE.MeshPhysicalMaterial({
+        map: drumTex,
+        roughness: 0.26,
+        metalness: 0.12,
+        clearcoat: 0.68,
+      });
+
+      const wheelMat = new THREE.MeshPhysicalMaterial({
+        color: cur.skin.wheelVertical,
+        metalness: 0.16,
+        roughness: 0.3,
+        clearcoat: 0.55,
+        clearcoatRoughness: 0.2,
+      });
+
+      const chassisGroup = new THREE.Group();
+      scene.add(chassisGroup);
+
+      const plateShape = buildRoundedRectShape(PLATE_W, PLATE_H, 0.48);
+      plateShape.holes.push(buildRoundedRectHole(-2.42, 0.72, 1.24, 0.96, 0.22));
+      plateShape.holes.push(buildCircleHole(-2.42, -0.7, 0.56));
+      plateShape.holes.push(buildCircleHole(0, 0, 1.22));
+      plateShape.holes.push(buildRoundedRectHole(2.42, 0, 1.28, 2.48, 0.28));
+
+      const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
+        depth: 0.58,
+        curveSegments: 48,
+        bevelEnabled: true,
+        bevelThickness: 0.09,
+        bevelSize: 0.07,
+        bevelSegments: 14,
+      });
+      plateGeo.translate(0, 0, -0.36);
+      const plateMesh = new THREE.Mesh(plateGeo, chassisMat);
+      plateMesh.castShadow = true;
+      plateMesh.receiveShadow = true;
+      chassisGroup.add(plateMesh);
+
+      const drumFloor = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.2, 0.18), pocketMat);
+      drumFloor.position.set(-2.42, 0.72, -0.58);
+      drumFloor.receiveShadow = true;
+      chassisGroup.add(drumFloor);
+
+      const galleryFloorMat = new THREE.MeshStandardMaterial({
+        color: 0x050608,
+        roughness: 0.85,
+        metalness: 0.05,
+      });
+      const galleryFloor = new THREE.Mesh(new THREE.CircleGeometry(0.62, 48), galleryFloorMat);
+      galleryFloor.position.set(-2.42, -0.7, -0.2);
+      galleryFloor.receiveShadow = true;
+      chassisGroup.add(galleryFloor);
+
+      const galleryHit = new THREE.Mesh(
+        new THREE.CircleGeometry(0.65, 24),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      galleryHit.position.set(-2.42, -0.7, 0.32);
+      galleryHit.userData = { control: 'gallery' };
+      chassisGroup.add(galleryHit);
+
+      const shutterFloor = new THREE.Mesh(new THREE.CircleGeometry(1.28, 48), pocketMat);
+      shutterFloor.position.set(0, 0, -0.22);
+      shutterFloor.receiveShadow = true;
+      chassisGroup.add(shutterFloor);
+
+      const rightFloor = new THREE.Mesh(new THREE.BoxGeometry(1.65, 2.8, 0.2), pocketMat);
+      rightFloor.position.set(2.42, 0, -0.8);
+      rightFloor.receiveShadow = true;
+      chassisGroup.add(rightFloor);
+
+      const { group: btnShutter } = build3DCapCylinder(1.06, 0.42, shutterBodyMat, shutterTopMat, 0.11);
+      btnShutter.position.set(0, 0, 0.14);
+      btnShutter.userData = { control: 'shutter' };
+      chassisGroup.add(btnShutter);
+
+      const drumHolder = new THREE.Group();
+      drumHolder.position.set(-2.42, 0.72, -0.22);
+      drumHolder.userData = { control: 'drum' };
+      scene.add(drumHolder);
+
+      const drumGeo = new THREE.CylinderGeometry(0.6, 0.6, 1.08, 64, 8);
+      const drumMesh = new THREE.Mesh(drumGeo, drumMat);
+      drumMesh.rotation.set(0, 0, Math.PI / 2);
+      drumMesh.castShadow = true;
+      drumMesh.receiveShadow = true;
+      drumHolder.add(drumMesh);
+
+      const wheelHolder = new THREE.Group();
+      wheelHolder.position.set(2.42, 0, -0.56);
+      wheelHolder.userData = { control: 'wheel' };
+      scene.add(wheelHolder);
+
+      const gearGeo = buildCrispGearGeometry(1.12, 1.04, TEETH, 0.052);
+      const wheelMesh = new THREE.Mesh(gearGeo, wheelMat);
+      wheelMesh.rotation.set(0, Math.PI / 2, 0);
+      wheelMesh.castShadow = true;
+      wheelMesh.receiveShadow = true;
+      wheelHolder.add(wheelMesh);
+
+      const pipGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.06, 20);
+      pipGeo.rotateX(Math.PI / 2);
+      const pipMesh = new THREE.Mesh(
+        pipGeo,
+        new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.85, roughness: 0.2 }),
+      );
+      pipMesh.position.set(2.42 - 1.28 / 2 - 0.22, 0, 0.29);
+      chassisGroup.add(pipMesh);
+
+      engine.glRefs = {
+        scene,
+        camera,
+        renderer,
+        keyLight,
+        fitCameraToPlate,
+        chassisMat,
+        pocketMat,
+        wheelMat,
+        shutterBodyMat,
+        shutterTopMat,
+        drumMat,
+        shutterTex,
+        drumTex,
+        btnShutter,
+        drumHolder,
+        wheelHolder,
+        galleryHit,
+        raycaster: new THREE.Raycaster(),
+      };
+
+      const renderLoop = () => {
+        const curEngine = bottomEngines.get(deckId);
+        if (!curEngine || !curEngine.mounted || !curEngine.glRefs) return;
+        curEngine.rafId = requestAnimationFrame(renderLoop);
+        if (!curEngine.props.isActive) return;
+
+        const sim = curEngine.sim;
+        const p = curEngine.props;
+
+        if (!sim.draggingWheel) {
+          sim.wheelAngle += sim.wheelVelocity;
+          sim.wheelVelocity *= 0.92;
+
+          if (Math.abs(sim.wheelVelocity) < 0.14) {
+            const targetAngle = Math.round(sim.wheelAngle / WHEEL_STEP_RAD) * WHEEL_STEP_RAD;
+            const diff = targetAngle - sim.wheelAngle;
+            sim.wheelVelocity += diff * 0.15;
+            sim.wheelVelocity *= 0.78;
+          }
+        }
+
+        const currentDetent = Math.round(sim.wheelAngle / WHEEL_STEP_RAD);
+        if (currentDetent !== sim.lastWheelDetent) {
+          const stepDiff = currentDetent - sim.lastWheelDetent;
+          sim.lastWheelDetent = currentDetent;
+          haptics.tick();
+          soundEngine.playDialTick();
+          const rawNext = p.blueValue - stepDiff * p.blueStep;
+          const clamped = Math.max(p.blueMin, Math.min(p.blueMax, rawNext));
+          const snapped = Math.round(clamped / p.blueStep) * p.blueStep;
+          p.onBlueChange(Number(snapped.toFixed(3)));
+        }
+        wheelHolder.rotation.x = sim.wheelAngle;
+
+        sim.drumAngle += (sim.drumTargetAngle - sim.drumAngle) * 0.22;
+        drumHolder.rotation.x = sim.drumAngle;
+
+        sim.shutterPress *= 0.8;
+        const captureDrop = p.isCapturing ? 0.1 : 0;
+        btnShutter.position.z +=
+          (0.14 - captureDrop - sim.shutterPress * 0.14 - btnShutter.position.z) * 0.34;
+
+        const lv = lightVecSV.get();
+        const tx = 2.2 - lv.x * 2.4;
+        const ty = 2.4 + lv.y * 2.0;
+        keyLight.position.x += (tx - keyLight.position.x) * 0.12;
+        keyLight.position.y += (ty - keyLight.position.y) * 0.12;
+
+        renderer.render(scene, camera);
+        gl.endFrameEXP();
+      };
+
+      renderLoop();
+    },
+    [deckId, lightVecSV, updateGalleryOverlayRect],
+  );
+
+  const gesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .runOnJS(true)
+      .minDistance(6)
+      .onBegin((e) => {
+        const engine = bottomEngines.get(deckId);
+        if (!engine) return;
+        engine.sim.lastPanY = e.y;
+        engine.sim.drumDragAccum = 0;
+        const hit = hitTestBottomDeck(engine, e.x, e.y);
+        if (hit === 'drum') {
+          engine.sim.draggingDrum = true;
+          engine.sim.draggingWheel = false;
+        } else if (hit === 'wheel' || e.x > engine.layoutSize.width * 0.68) {
+          engine.sim.draggingWheel = true;
+          engine.sim.wheelVelocity = 0;
+          engine.sim.draggingDrum = false;
+        }
+      })
+      .onUpdate((e) => {
+        const engine = bottomEngines.get(deckId);
+        if (!engine) return;
+        const dy = e.y - engine.sim.lastPanY;
+        engine.sim.lastPanY = e.y;
+
+        if (engine.sim.draggingDrum) {
+          engine.sim.drumDragAccum += dy;
+          engine.sim.drumAngle += dy * 0.012;
+          if (engine.sim.drumDragAccum <= -22) {
+            engine.sim.drumDragAccum = 0;
+            haptics.tick();
+            soundEngine.playDialTick();
+            engine.props.onNextZoom();
+          } else if (engine.sim.drumDragAccum >= 22) {
+            engine.sim.drumDragAccum = 0;
+            haptics.tick();
+            soundEngine.playDialTick();
+            engine.props.onPrevZoom();
+          }
+          return;
+        }
+
+        engine.sim.draggingWheel = true;
+        const delta = dy * 0.013;
+        engine.sim.wheelAngle += delta;
+        engine.sim.wheelVelocity = delta * 0.72;
+      })
+      .onEnd((e) => {
+        const engine = bottomEngines.get(deckId);
+        if (!engine) return;
+        if (engine.sim.draggingWheel) {
+          engine.sim.draggingWheel = false;
+          const flick = e.velocityY * 0.00018;
+          if (Math.abs(flick) > Math.abs(engine.sim.wheelVelocity)) {
+            engine.sim.wheelVelocity = Math.max(-0.55, Math.min(0.55, flick));
+          }
+        }
+        engine.sim.draggingDrum = false;
+      })
+      .onFinalize(() => {
+        const engine = bottomEngines.get(deckId);
+        if (!engine) return;
+        engine.sim.draggingWheel = false;
+        engine.sim.draggingDrum = false;
+      });
+
+    const longPress = Gesture.LongPress()
+      .runOnJS(true)
+      .minDuration(420)
+      .onStart((e) => {
+        const engine = bottomEngines.get(deckId);
+        if (!engine) return;
+        const hit = hitTestBottomDeck(engine, e.x, e.y);
+        if (hit === 'gallery') {
+          haptics.switchSnap();
+          soundEngine.playSwitch();
+          engine.props.onLongPressGallery();
+        }
+      });
+
+    const tap = Gesture.Tap()
+      .runOnJS(true)
+      .maxDuration(260)
+      .onEnd((e) => {
+        const engine = bottomEngines.get(deckId);
+        if (!engine) return;
+        const hit = hitTestBottomDeck(engine, e.x, e.y);
+        if (hit === 'shutter') {
+          engine.sim.shutterPress = 1;
+          haptics.shutterDown();
+          soundEngine.playShutter();
+          engine.props.onPressShutter();
+        } else if (hit === 'drum') {
+          haptics.tick();
+          soundEngine.playDialTick();
+          engine.props.onNextZoom();
+        } else if (hit === 'gallery') {
+          haptics.buttonDown();
+          engine.props.onPressGallery();
+        } else if (hit === 'wheel') {
+          engine.props.onTapBlueMode();
+        }
+      });
+
+    return Gesture.Race(pan, longPress, tap);
+  }, [deckId]);
+
+  return (
+    <GestureDetector gesture={gesture}>
+      <View
+        style={styles.container}
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          if (width > 0 && height > 0) {
+            setLayoutSize({ width, height });
+            const refs = bottomEngines.get(deckId)?.glRefs;
+            if (refs) {
+              refs.fitCameraToPlate(refs.camera, PLATE_W, PLATE_H);
+              updateGalleryOverlayRect(refs.camera, width, height);
+            }
+          }
+        }}
+      >
+        <GLView style={styles.glView} msaaSamples={4} onContextCreate={onContextCreate} />
+
+        {/* Live photo thumbnail projected cleanly inside the 3D beveled circular gallery socket */}
+        {galleryRect && latestThumb ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.galleryOverlay,
+              {
+                left: galleryRect.left,
+                top: galleryRect.top,
+                width: galleryRect.size,
+                height: galleryRect.size,
+                borderRadius: galleryRect.size / 2,
+              },
+            ]}
+          >
+            <Image source={{ uri: latestThumb }} style={styles.galleryImg} contentFit="cover" />
+          </View>
+        ) : null}
+
+        {/* Optional countdown indicator centered over shutter button */}
+        {countdown != null ? (
+          <View pointerEvents="none" style={styles.countdownOverlay}>
+            <Text style={styles.countdownText}>{countdown}</Text>
+          </View>
+        ) : null}
+      </View>
+    </GestureDetector>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    width: '100%',
+    height: 146,
+  },
+  glView: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
+  },
+  galleryOverlay: {
+    position: 'absolute',
+    overflow: 'hidden',
+    backgroundColor: '#050608',
+  },
+  galleryImg: {
+    width: '100%',
+    height: '100%',
+  },
+  countdownOverlay: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  countdownText: {
+    color: '#FFFFFF',
+    fontSize: 28,
+    fontWeight: '900',
+    backgroundColor: 'rgba(10, 22, 48, 0.72)',
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+});

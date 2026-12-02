@@ -8,15 +8,13 @@ import {
   type SkRuntimeEffect,
   TileMode,
 } from '@shopify/react-native-skia';
-import { Image } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
-import { Camera as CameraIcon, SlidersHorizontal } from 'lucide-react-native';
+import { Camera as CameraIcon } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AppState,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   View,
@@ -35,16 +33,10 @@ import {
 import { SkiaCamera, type SkiaCameraRef } from 'react-native-vision-camera-skia';
 import { createSynchronizable, scheduleOnRN } from 'react-native-worklets';
 import { DynamicLightingChassis } from '@/components/DynamicLightingChassis';
-import {
-  BluePlusShutter,
-  HardwareCircleButton,
-  HorizontalKnurledWheel,
-  RedDrumCounter,
-  VerticalKnurledWheel,
-  VerticalSlideSwitch,
-} from '@/components/HardwareControls';
 import { PolaroidReviewModal } from '@/components/PolaroidReviewModal';
 import { TactileButton } from '@/components/TactileButton';
+import { ThreeBottomDeck } from '@/components/ThreeBottomDeck';
+import { ThreeTopDeck } from '@/components/ThreeTopDeck';
 import {
   CompositionGrid,
   FocusReticle,
@@ -633,69 +625,39 @@ export default function CameraScreen() {
   return (
     <DynamicLightingChassis skin={skin}>
       <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
-        {/* TOP SCULPTED HARDWARE DECK (Matches reference screenshot 1:1) */}
+        {/* TOP 3D THREE.JS HARDWARE DECK */}
         <View style={styles.topDeck}>
-          {/* Top-Left: Sliders + A/M stacked circular buttons */}
-          <View style={styles.leftStack}>
-            <HardwareCircleButton
-              skin={skin}
-              size={52}
-              onPress={() => router.push('/settings')}
-            >
-              <SlidersHorizontal size={22} color="#FFFFFF" strokeWidth={2.6} />
-            </HardwareCircleButton>
-
-            <HardwareCircleButton
-              skin={skin}
-              size={52}
-              active={manual.isManual}
-              onPress={() => {
-                const next = !manual.isManual;
-                setManual((p) => ({
-                  ...p,
-                  isManual: next,
-                  focusLocked: false,
-                }));
-                showToast(next ? 'MANUAL MODE' : 'AUTO MODE');
-              }}
-            >
-              <Text style={styles.circleLetter}>{manual.isManual ? 'M' : 'A'}</Text>
-            </HardwareCircleButton>
-          </View>
-
-          {/* Top-Center: Chunky Yellow Horizontal Knurled LUT Wheel */}
-          <View style={styles.centerWheelSlot}>
-            <HorizontalKnurledWheel
-              skin={skin}
-              width={142}
-              height={94}
-              index={activeLutIndex}
-              count={allLuts.length}
-              onIndexChange={(nextIdx) => {
-                const picked = allLuts[nextIdx];
-                if (picked) {
-                  updateSettings({ activeLutId: picked.id });
-                  showToast(`${picked.name.toUpperCase()} • ${Math.round(settings.lutIntensity * 100)}%`);
-                }
-              }}
-            />
-          </View>
-
-          {/* Top-Right: Vertical Pill Slide Switch (SuperRaw+DNG vs Graded JPG) */}
-          <View style={styles.rightSlideSlot}>
-            <VerticalSlideSwitch
-              skin={skin}
-              width={56}
-              height={120}
-              isTop={isRawSlideTop}
-              onToggle={(nextTop) => {
-                updateSettings({
-                  captureFormat: nextTop ? 'raw_plus_graded' : 'graded_jpeg',
-                });
-                showToast(nextTop ? 'SUPERRAW .DNG + LUT' : 'GRADED .JPG');
-              }}
-            />
-          </View>
+          <ThreeTopDeck
+            skin={skin}
+            isActive={isScreenFocused && isAppActive}
+            lutIndex={activeLutIndex}
+            lutCount={allLuts.length}
+            isManual={manual.isManual}
+            isRawSlideTop={isRawSlideTop}
+            onPressSliders={() => router.push('/settings')}
+            onToggleAutoManual={() => {
+              const next = !manual.isManual;
+              setManual((p) => ({
+                ...p,
+                isManual: next,
+                focusLocked: false,
+              }));
+              showToast(next ? 'MANUAL MODE' : 'AUTO MODE');
+            }}
+            onLutIndexChange={(nextIdx) => {
+              const picked = allLuts[nextIdx];
+              if (picked) {
+                updateSettings({ activeLutId: picked.id });
+                showToast(`${picked.name.toUpperCase()} • ${Math.round(settings.lutIntensity * 100)}%`);
+              }
+            }}
+            onToggleRawSlide={(nextTop) => {
+              updateSettings({
+                captureFormat: nextTop ? 'raw_plus_graded' : 'graded_jpeg',
+              });
+              showToast(nextTop ? 'SUPERRAW .DNG + LUT' : 'GRADED .JPG');
+            }}
+          />
         </View>
 
         {/* CARVED RECESSED VIEWFINDER */}
@@ -755,92 +717,45 @@ export default function CameraScreen() {
           </GestureDetector>
         </View>
 
-        {/* BOTTOM SCULPTED HARDWARE DECK (Matches reference screenshot 1:1) */}
+        {/* BOTTOM 3D THREE.JS HARDWARE DECK */}
         <View style={styles.bottomDeck}>
-          {/* Bottom-Left: Red Drum Zoom Counter + Circular Recessed Film Roll Thumb */}
-          <View style={styles.leftStack}>
-            <RedDrumCounter
-              skin={skin}
-              width={56}
-              height={50}
-              label={zoomStops[currentZoomIndex]?.label ?? '1'}
-              onNext={() => {
-                const next = zoomStops[(currentZoomIndex + 1) % zoomStops.length];
-                if (next) {
-                  setZoom(next.value);
-                  showToast(`LENS ${next.value}×`);
-                }
-              }}
-              onPrev={() => {
-                const prev =
-                  zoomStops[(currentZoomIndex - 1 + zoomStops.length) % zoomStops.length];
-                if (prev) {
-                  setZoom(prev.value);
-                  showToast(`LENS ${prev.value}×`);
-                }
-              }}
-            />
-
-            {/* Circular Recessed Gallery Pocket (Long-press flips Front/Back camera!) */}
-            <Pressable
-              onPress={() => {
-                haptics.buttonDown();
-                router.push('/gallery');
-              }}
-              onLongPress={() => {
-                haptics.switchSnap();
-                soundEngine.playSwitch();
-                setRawSessionDisabled(false);
-                setZoom(1);
-                setCameraPosition((p) => (p === 'back' ? 'front' : 'back'));
-                showToast(cameraPosition === 'back' ? 'FRONT SENSOR' : 'BACK SENSOR');
-              }}
-              style={[
-                styles.galleryPocket,
-                {
-                  backgroundColor: skin.pocketDark,
-                  borderTopColor: skin.bodyBevelDark,
-                  borderBottomColor: skin.pocketHighlight,
-                },
-              ]}
-            >
-              <View style={styles.galleryWell}>
-                {latestThumb ? (
-                  <Image
-                    source={{ uri: latestThumb }}
-                    style={styles.galleryImg}
-                    contentFit="cover"
-                  />
-                ) : null}
-              </View>
-            </Pressable>
-          </View>
-
-          {/* Bottom-Center: Large Cobalt Blue + Shutter Button */}
-          <View style={styles.centerShutterSlot}>
-            <BluePlusShutter
-              skin={skin}
-              size={104}
-              isCapturing={isCapturing}
-              countdown={countdown}
-              onPress={handleShutterPress}
-            />
-          </View>
-
-          {/* Bottom-Right: Tall Blue Vertical Knurled Wheel */}
-          <View style={styles.rightWheelSlot}>
-            <VerticalKnurledWheel
-              skin={skin}
-              width={60}
-              height={112}
-              value={blueConfig.value}
-              min={blueConfig.min}
-              max={blueConfig.max}
-              step={blueConfig.step}
-              onChange={blueConfig.onChange}
-              onTapMode={cycleBlueWheelMode}
-            />
-          </View>
+          <ThreeBottomDeck
+            skin={skin}
+            isActive={isScreenFocused && isAppActive}
+            zoomLabel={zoomStops[currentZoomIndex]?.label ?? '1'}
+            latestThumb={latestThumb}
+            isCapturing={isCapturing}
+            countdown={countdown}
+            blueValue={blueConfig.value}
+            blueMin={blueConfig.min}
+            blueMax={blueConfig.max}
+            blueStep={blueConfig.step}
+            onNextZoom={() => {
+              const next = zoomStops[(currentZoomIndex + 1) % zoomStops.length];
+              if (next) {
+                setZoom(next.value);
+                showToast(`LENS ${next.value}×`);
+              }
+            }}
+            onPrevZoom={() => {
+              const prev =
+                zoomStops[(currentZoomIndex - 1 + zoomStops.length) % zoomStops.length];
+              if (prev) {
+                setZoom(prev.value);
+                showToast(`LENS ${prev.value}×`);
+              }
+            }}
+            onPressGallery={() => router.push('/gallery')}
+            onLongPressGallery={() => {
+              setRawSessionDisabled(false);
+              setZoom(1);
+              setCameraPosition((p) => (p === 'back' ? 'front' : 'back'));
+              showToast(cameraPosition === 'back' ? 'FRONT SENSOR' : 'BACK SENSOR');
+            }}
+            onPressShutter={handleShutterPress}
+            onBlueChange={blueConfig.onChange}
+            onTapBlueMode={cycleBlueWheelMode}
+          />
         </View>
 
         <PolaroidReviewModal
@@ -860,11 +775,11 @@ export default function CameraScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    paddingHorizontal: 14,
-    paddingTop: Platform.OS === 'android' ? 8 : 4,
-    paddingBottom: 10,
+    paddingHorizontal: 8,
+    paddingTop: Platform.OS === 'android' ? 6 : 2,
+    paddingBottom: 6,
     justifyContent: 'space-between',
-    gap: 10,
+    gap: 8,
   },
   permissionWrap: {
     flex: 1,
@@ -890,30 +805,11 @@ const styles = StyleSheet.create({
     opacity: 0.9,
   },
   topDeck: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 2,
-  },
-  leftStack: {
-    gap: 8,
-    alignItems: 'center',
-  },
-  circleLetter: {
-    color: '#FFFFFF',
-    fontSize: 22,
-    fontWeight: '900',
-  },
-  centerWheelSlot: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  rightSlideSlot: {
-    alignItems: 'center',
-    justifyContent: 'center',
+    width: '100%',
   },
   viewfinderPocket: {
     flex: 1,
+    marginHorizontal: 6,
     borderRadius: 20,
     padding: 4,
     borderTopWidth: 2,
@@ -956,40 +852,6 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
   },
   bottomDeck: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 2,
-  },
-  galleryPocket: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    padding: 6,
-    borderTopWidth: 2,
-    borderLeftWidth: 1.5,
-    borderRightWidth: 1,
-    borderBottomWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  galleryWell: {
     width: '100%',
-    height: '100%',
-    borderRadius: 26,
-    backgroundColor: '#040406',
-    overflow: 'hidden',
-  },
-  galleryImg: {
-    width: '100%',
-    height: '100%',
-  },
-  centerShutterSlot: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  rightWheelSlot: {
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

@@ -1,0 +1,536 @@
+import { type ExpoWebGLRenderingContext, GLView } from 'expo-gl';
+import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import * as THREE from 'three';
+import { useChassisLight } from '@/components/DynamicLightingChassis';
+import { haptics } from '@/services/haptics';
+import { soundEngine } from '@/services/soundEngine';
+import type { CameraSkin } from '@/types/camera';
+import {
+  build3DCapCylinder,
+  buildCircleHole,
+  buildCrispGearGeometry,
+  buildRoundedRectHole,
+  buildRoundedRectShape,
+  createExpoThreeRenderer,
+} from '@/utils/threeHardwareBuilder';
+import { createCircleCapTexture, createMicroGrainDataTexture } from '@/utils/threeTextures';
+
+interface ThreeTopDeckProps {
+  skin: CameraSkin;
+  isActive: boolean;
+  lutIndex: number;
+  lutCount: number;
+  isManual: boolean;
+  isRawSlideTop: boolean;
+  onPressSliders: () => void;
+  onToggleAutoManual: () => void;
+  onLutIndexChange: (nextIdx: number) => void;
+  onToggleRawSlide: (nextTop: boolean) => void;
+}
+
+const TEETH = 28;
+const STEP_RAD = (Math.PI * 2) / TEETH;
+const PLATE_W = 6.95;
+const PLATE_H = 2.95;
+
+interface TopDeckEngine {
+  props: ThreeTopDeckProps;
+  layoutSize: { width: number; height: number };
+  mounted: boolean;
+  rafId: number | null;
+  sim: {
+    angle: number;
+    velocity: number;
+    dragging: boolean;
+    lastDetentIdx: number;
+    lastPanX: number;
+    slidersPress: number;
+    autoPress: number;
+    slideY: number;
+  };
+  glRefs: {
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    renderer: THREE.WebGLRenderer;
+    keyLight: THREE.DirectionalLight;
+    fitCameraToPlate: (c: THREE.PerspectiveCamera, w: number, h: number) => void;
+    chassisMat: THREE.MeshPhysicalMaterial;
+    pocketMat: THREE.MeshPhysicalMaterial;
+    wheelMat: THREE.MeshPhysicalMaterial;
+    redBodyMat: THREE.MeshPhysicalMaterial;
+    slidersTopMat: THREE.MeshPhysicalMaterial;
+    autoTopMat: THREE.MeshPhysicalMaterial;
+    slidersTex: THREE.DataTexture;
+    autoATex: THREE.DataTexture;
+    autoMTex: THREE.DataTexture;
+    btnSliders: THREE.Group;
+    btnAuto: THREE.Group;
+    slidePuck: THREE.Group;
+    slideHit: THREE.Mesh;
+    wheelHolder: THREE.Group;
+    raycaster: THREE.Raycaster;
+  } | null;
+}
+
+const topEngines = new Map<string, TopDeckEngine>();
+
+function hitTestTopDeck(
+  engine: TopDeckEngine | undefined,
+  localX: number,
+  localY: number,
+): 'sliders' | 'auto' | 'slide' | 'wheel' | null {
+  if (!engine?.glRefs) return null;
+  const { width, height } = engine.layoutSize;
+  if (width <= 0 || height <= 0) return null;
+
+  const ndc = new THREE.Vector2((localX / width) * 2 - 1, -(localY / height) * 2 + 1);
+  const refs = engine.glRefs;
+  refs.raycaster.setFromCamera(ndc, refs.camera);
+
+  const hits = refs.raycaster.intersectObjects(
+    [refs.btnSliders, refs.btnAuto, refs.slidePuck, refs.slideHit, refs.wheelHolder],
+    true,
+  );
+  for (const hit of hits) {
+    let obj: THREE.Object3D | null = hit.object;
+    while (obj) {
+      const ctrl = obj.userData?.control as 'sliders' | 'auto' | 'slide' | 'wheel' | undefined;
+      if (ctrl) return ctrl;
+      obj = obj.parent;
+    }
+  }
+  return null;
+}
+
+export function ThreeTopDeck(props: ThreeTopDeckProps) {
+  const { skin, isManual } = props;
+  const deckId = useId();
+  const lightVecSV = useChassisLight();
+  const [layoutSize, setLayoutSize] = useState({ width: 360, height: 138 });
+
+  useEffect(() => {
+    let engine = topEngines.get(deckId);
+    if (!engine) {
+      engine = {
+        props,
+        layoutSize,
+        mounted: true,
+        rafId: null,
+        sim: {
+          angle: props.lutIndex * STEP_RAD,
+          velocity: 0,
+          dragging: false,
+          lastDetentIdx: Math.round(props.lutIndex),
+          lastPanX: 0,
+          slidersPress: 0,
+          autoPress: 0,
+          slideY: props.isRawSlideTop ? 0.56 : -0.56,
+        },
+        glRefs: null,
+      };
+      topEngines.set(deckId, engine);
+    } else {
+      engine.props = props;
+      engine.layoutSize = layoutSize;
+    }
+  });
+
+  useEffect(() => {
+    return () => {
+      const engine = topEngines.get(deckId);
+      if (engine) {
+        engine.mounted = false;
+        if (engine.rafId != null) {
+          cancelAnimationFrame(engine.rafId);
+        }
+        if (engine.glRefs) {
+          engine.glRefs.slidersTex.dispose();
+          engine.glRefs.autoATex.dispose();
+          engine.glRefs.autoMTex.dispose();
+          engine.glRefs.renderer.dispose();
+          engine.glRefs = null;
+        }
+        topEngines.delete(deckId);
+      }
+    };
+  }, [deckId]);
+
+  // Sync material colors & A/M cap texture cleanly when skin or isManual changes
+  useEffect(() => {
+    const refs = topEngines.get(deckId)?.glRefs;
+    if (!refs) return;
+
+    refs.scene.background = new THREE.Color(skin.bodyBg);
+    refs.chassisMat.color.set(skin.bodyBg);
+    refs.chassisMat.metalness = skin.isMetallic ? 0.42 : 0.05;
+    refs.chassisMat.roughness = skin.isMetallic ? 0.34 : 0.6;
+    refs.chassisMat.needsUpdate = true;
+
+    refs.pocketMat.color.set(skin.pocketDark);
+    refs.pocketMat.needsUpdate = true;
+
+    refs.wheelMat.color.set(skin.wheelHorizontal);
+    refs.wheelMat.needsUpdate = true;
+
+    refs.redBodyMat.color.set(skin.accent);
+    refs.redBodyMat.needsUpdate = true;
+
+    refs.slidersTex.dispose();
+    refs.autoATex.dispose();
+    refs.autoMTex.dispose();
+    refs.slidersTex = createCircleCapTexture('sliders', skin.accent);
+    refs.autoATex = createCircleCapTexture('A', skin.accent);
+    refs.autoMTex = createCircleCapTexture('M', skin.accent);
+    refs.slidersTopMat.map = refs.slidersTex;
+    refs.slidersTopMat.needsUpdate = true;
+    refs.autoTopMat.map = isManual ? refs.autoMTex : refs.autoATex;
+    refs.autoTopMat.needsUpdate = true;
+  }, [deckId, skin, isManual]);
+
+  useEffect(() => {
+    const refs = topEngines.get(deckId)?.glRefs;
+    if (!refs) return;
+    refs.fitCameraToPlate(refs.camera, PLATE_W, PLATE_H);
+  }, [deckId, layoutSize.height, layoutSize.width]);
+
+  const onContextCreate = useCallback(
+    (gl: ExpoWebGLRenderingContext) => {
+      const engine = topEngines.get(deckId);
+      if (!engine) return;
+      const cur = engine.props;
+      const { renderer, scene, keyLight, fitCameraToPlate } = createExpoThreeRenderer(
+        gl,
+        cur.skin.bodyBg,
+      );
+
+      const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 100);
+      fitCameraToPlate(camera, PLATE_W, PLATE_H);
+
+      const microGrainTex = createMicroGrainDataTexture();
+
+      const chassisMat = new THREE.MeshPhysicalMaterial({
+        color: cur.skin.bodyBg,
+        roughness: cur.skin.isMetallic ? 0.34 : 0.6,
+        metalness: cur.skin.isMetallic ? 0.42 : 0.05,
+        bumpMap: microGrainTex,
+        bumpScale: 0.008,
+        clearcoat: cur.skin.isMetallic ? 0.3 : 0.08,
+      });
+
+      const pocketMat = new THREE.MeshPhysicalMaterial({
+        color: cur.skin.pocketDark,
+        roughness: 0.72,
+        metalness: 0.04,
+        bumpMap: microGrainTex,
+        bumpScale: 0.01,
+      });
+
+      const redBodyMat = new THREE.MeshPhysicalMaterial({
+        color: cur.skin.accent,
+        roughness: 0.34,
+        metalness: 0.08,
+        clearcoat: 0.45,
+        clearcoatRoughness: 0.25,
+      });
+
+      const slidersTex = createCircleCapTexture('sliders', cur.skin.accent);
+      const autoATex = createCircleCapTexture('A', cur.skin.accent);
+      const autoMTex = createCircleCapTexture('M', cur.skin.accent);
+
+      const slidersTopMat = new THREE.MeshPhysicalMaterial({
+        map: slidersTex,
+        roughness: 0.34,
+        metalness: 0.08,
+        clearcoat: 0.45,
+      });
+
+      const autoTopMat = new THREE.MeshPhysicalMaterial({
+        map: cur.isManual ? autoMTex : autoATex,
+        roughness: 0.34,
+        metalness: 0.08,
+        clearcoat: 0.45,
+      });
+
+      const wheelMat = new THREE.MeshPhysicalMaterial({
+        color: cur.skin.wheelHorizontal,
+        metalness: 0.14,
+        roughness: 0.32,
+        clearcoat: 0.48,
+        clearcoatRoughness: 0.22,
+      });
+
+      const chassisGroup = new THREE.Group();
+      scene.add(chassisGroup);
+
+      const plateShape = buildRoundedRectShape(PLATE_W, PLATE_H, 0.48);
+      plateShape.holes.push(buildRoundedRectHole(0, 0, 2.94, 1.66, 0.28));
+      plateShape.holes.push(buildCircleHole(-2.42, 0.64, 0.54));
+      plateShape.holes.push(buildCircleHole(-2.42, -0.64, 0.54));
+      plateShape.holes.push(buildRoundedRectHole(2.42, 0, 1.08, 2.24, 0.54));
+
+      const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
+        depth: 0.56,
+        curveSegments: 48,
+        bevelEnabled: true,
+        bevelThickness: 0.09,
+        bevelSize: 0.07,
+        bevelSegments: 14,
+      });
+      plateGeo.translate(0, 0, -0.35);
+      const plateMesh = new THREE.Mesh(plateGeo, chassisMat);
+      plateMesh.castShadow = true;
+      plateMesh.receiveShadow = true;
+      chassisGroup.add(plateMesh);
+
+      const centerFloor = new THREE.Mesh(new THREE.BoxGeometry(3.35, 2.05, 0.2), pocketMat);
+      centerFloor.position.set(0, 0, -0.78);
+      centerFloor.receiveShadow = true;
+      chassisGroup.add(centerFloor);
+
+      const leftFloor = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.55, 0.16), pocketMat);
+      leftFloor.position.set(-2.42, 0, -0.18);
+      leftFloor.receiveShadow = true;
+      chassisGroup.add(leftFloor);
+
+      const rightFloor = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.55, 0.16), pocketMat);
+      rightFloor.position.set(2.42, 0, -0.18);
+      rightFloor.receiveShadow = true;
+      chassisGroup.add(rightFloor);
+
+      const { group: btnSliders } = build3DCapCylinder(0.45, 0.34, redBodyMat, slidersTopMat, 0.075);
+      btnSliders.position.set(-2.42, 0.64, 0.14);
+      btnSliders.userData = { control: 'sliders' };
+      chassisGroup.add(btnSliders);
+
+      const { group: btnAuto } = build3DCapCylinder(0.45, 0.34, redBodyMat, autoTopMat, 0.075);
+      btnAuto.position.set(-2.42, -0.64, 0.14);
+      btnAuto.userData = { control: 'auto' };
+      chassisGroup.add(btnAuto);
+
+      const { group: slidePuck } = build3DCapCylinder(0.45, 0.36, redBodyMat, undefined, 0.08);
+      slidePuck.position.set(2.42, engine.sim.slideY, 0.14);
+      slidePuck.userData = { control: 'slide' };
+      chassisGroup.add(slidePuck);
+
+      const slideHit = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.25, 2.35),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      slideHit.position.set(2.42, 0, 0.3);
+      slideHit.userData = { control: 'slide' };
+      chassisGroup.add(slideHit);
+
+      const pipGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.06, 20);
+      pipGeo.rotateX(Math.PI / 2);
+      const pipMesh = new THREE.Mesh(
+        pipGeo,
+        new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.85, roughness: 0.2 }),
+      );
+      pipMesh.position.set(0, 1.66 / 2 + 0.27, 0.29);
+      chassisGroup.add(pipMesh);
+
+      const wheelHolder = new THREE.Group();
+      wheelHolder.position.set(0, 0, -0.56);
+      wheelHolder.userData = { control: 'wheel' };
+      scene.add(wheelHolder);
+
+      const gearGeo = buildCrispGearGeometry(1.18, 1.44, TEETH, 0.054);
+      const wheelMesh = new THREE.Mesh(gearGeo, wheelMat);
+      wheelMesh.rotation.set(Math.PI / 2, 0, 0);
+      wheelMesh.castShadow = true;
+      wheelMesh.receiveShadow = true;
+      wheelHolder.add(wheelMesh);
+
+      engine.glRefs = {
+        scene,
+        camera,
+        renderer,
+        keyLight,
+        fitCameraToPlate,
+        chassisMat,
+        pocketMat,
+        wheelMat,
+        redBodyMat,
+        slidersTopMat,
+        autoTopMat,
+        slidersTex,
+        autoATex,
+        autoMTex,
+        btnSliders,
+        btnAuto,
+        slidePuck,
+        slideHit,
+        wheelHolder,
+        raycaster: new THREE.Raycaster(),
+      };
+
+      const renderLoop = () => {
+        const curEngine = topEngines.get(deckId);
+        if (!curEngine || !curEngine.mounted || !curEngine.glRefs) return;
+        curEngine.rafId = requestAnimationFrame(renderLoop);
+        if (!curEngine.props.isActive) return;
+
+        const sim = curEngine.sim;
+        const p = curEngine.props;
+
+        if (!sim.dragging) {
+          sim.angle += sim.velocity;
+          sim.velocity *= 0.92;
+
+          if (Math.abs(sim.velocity) < 0.14) {
+            const targetAngle = Math.round(sim.angle / STEP_RAD) * STEP_RAD;
+            const diff = targetAngle - sim.angle;
+            sim.velocity += diff * 0.15;
+            sim.velocity *= 0.78;
+          }
+        }
+
+        const currentDetent = Math.round(sim.angle / STEP_RAD);
+        if (currentDetent !== sim.lastDetentIdx) {
+          sim.lastDetentIdx = currentDetent;
+          haptics.tick();
+          soundEngine.playDialTick();
+          if (p.lutCount > 0) {
+            const wrapped = ((currentDetent % p.lutCount) + p.lutCount) % p.lutCount;
+            if (wrapped !== p.lutIndex) {
+              p.onLutIndexChange(wrapped);
+            }
+          }
+        }
+
+        wheelHolder.rotation.y = sim.angle;
+
+        sim.slidersPress *= 0.82;
+        btnSliders.position.z += (0.14 - sim.slidersPress * 0.12 - btnSliders.position.z) * 0.32;
+
+        sim.autoPress *= 0.82;
+        const autoRestZ = p.isManual ? 0.08 : 0.14;
+        btnAuto.position.z += (autoRestZ - sim.autoPress * 0.12 - btnAuto.position.z) * 0.32;
+
+        const targetSlideY = p.isRawSlideTop ? 0.56 : -0.56;
+        sim.slideY += (targetSlideY - sim.slideY) * 0.25;
+        slidePuck.position.y = sim.slideY;
+
+        const lv = lightVecSV.get();
+        const tx = 2.2 - lv.x * 2.4;
+        const ty = 2.4 + lv.y * 2.0;
+        keyLight.position.x += (tx - keyLight.position.x) * 0.12;
+        keyLight.position.y += (ty - keyLight.position.y) * 0.12;
+
+        renderer.render(scene, camera);
+        gl.endFrameEXP();
+      };
+
+      renderLoop();
+    },
+    [deckId, lightVecSV],
+  );
+
+  const gesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .runOnJS(true)
+      .minDistance(6)
+      .onBegin((e) => {
+        const engine = topEngines.get(deckId);
+        if (!engine) return;
+        engine.sim.lastPanX = e.x;
+        const hit = hitTestTopDeck(engine, e.x, e.y);
+        if (hit === 'wheel' || hit == null) {
+          engine.sim.dragging = true;
+          engine.sim.velocity = 0;
+        }
+      })
+      .onUpdate((e) => {
+        const engine = topEngines.get(deckId);
+        if (!engine) return;
+        const hit = hitTestTopDeck(engine, e.x, e.y);
+        if (hit === 'slide' && Math.abs(e.translationY) > 14 && Math.abs(e.translationX) < 12) {
+          const wantTop = e.translationY < 0;
+          if (wantTop !== engine.props.isRawSlideTop) {
+            haptics.switchSnap();
+            soundEngine.playSwitch();
+            engine.props.onToggleRawSlide(wantTop);
+          }
+          engine.sim.dragging = false;
+          return;
+        }
+        const dx = e.x - engine.sim.lastPanX;
+        engine.sim.lastPanX = e.x;
+        engine.sim.dragging = true;
+        const delta = dx * 0.011;
+        engine.sim.angle += delta;
+        engine.sim.velocity = delta * 0.72;
+      })
+      .onEnd((e) => {
+        const engine = topEngines.get(deckId);
+        if (!engine) return;
+        if (engine.sim.dragging) {
+          engine.sim.dragging = false;
+          const flick = e.velocityX * 0.00018;
+          if (Math.abs(flick) > Math.abs(engine.sim.velocity)) {
+            engine.sim.velocity = Math.max(-0.55, Math.min(0.55, flick));
+          }
+        }
+      })
+      .onFinalize(() => {
+        const engine = topEngines.get(deckId);
+        if (engine) engine.sim.dragging = false;
+      });
+
+    const tap = Gesture.Tap()
+      .runOnJS(true)
+      .maxDuration(260)
+      .onEnd((e) => {
+        const engine = topEngines.get(deckId);
+        if (!engine) return;
+        const hit = hitTestTopDeck(engine, e.x, e.y);
+        if (hit === 'sliders') {
+          engine.sim.slidersPress = 1;
+          haptics.buttonDown();
+          soundEngine.playSwitch();
+          engine.props.onPressSliders();
+        } else if (hit === 'auto') {
+          engine.sim.autoPress = 1;
+          haptics.buttonDown();
+          soundEngine.playSwitch();
+          engine.props.onToggleAutoManual();
+        } else if (hit === 'slide') {
+          haptics.switchSnap();
+          soundEngine.playSwitch();
+          engine.props.onToggleRawSlide(!engine.props.isRawSlideTop);
+        }
+      });
+
+    return Gesture.Exclusive(pan, tap);
+  }, [deckId]);
+
+  return (
+    <GestureDetector gesture={gesture}>
+      <View
+        style={styles.container}
+        onLayout={(e) => {
+          const { width, height } = e.nativeEvent.layout;
+          if (width > 0 && height > 0) {
+            setLayoutSize({ width, height });
+          }
+        }}
+      >
+        <GLView style={styles.glView} msaaSamples={4} onContextCreate={onContextCreate} />
+      </View>
+    </GestureDetector>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    width: '100%',
+    height: 136,
+  },
+  glView: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
+  },
+});
