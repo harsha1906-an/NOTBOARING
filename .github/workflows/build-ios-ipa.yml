@@ -1,0 +1,64 @@
+name: Build Unsigned iOS IPA (for iloader)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install JS dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Generate native iOS project (Expo Prebuild)
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Install CocoaPods
+        run: |
+          cd ios
+          pod install --repo-update
+
+      - name: Build unsigned Release .xcarchive
+        run: |
+          cd ios
+          WORKSPACE_FILE=$(ls -d *.xcworkspace | head -n 1)
+          WORKSPACE_NAME="${WORKSPACE_FILE%.xcworkspace}"
+          echo "Detected workspace & scheme: ${WORKSPACE_NAME}"
+
+          set -o pipefail
+          xcodebuild \
+            -workspace "${WORKSPACE_NAME}.xcworkspace" \
+            -scheme "${WORKSPACE_NAME}" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath "build/App.xcarchive" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            archive
+
+      - name: Package Payload into unsigned .ipa
+        run: |
+          cd ios/build
+          mkdir -p Payload
+          cp -R App.xcarchive/Products/Applications/*.app Payload/
+          zip -qry not-boring-camera-unsigned.ipa Payload
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: not-boring-camera-unsigned-ipa
+          path: ios/build/not-boring-camera-unsigned.ipa
