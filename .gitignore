@@ -2,6 +2,7 @@
 
 # dependencies
 node_modules/
+dial-3d-test/node_modules/
 
 # Expo
 .expo/

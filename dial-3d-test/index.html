@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Three.js Skeuomorphic Rolling Dial — Testbench</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 30% 20%, #242731 0%, #111318 65%, #090a0d 100%);
+      color: #f4f4f6;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .layout {
+      width: 100%;
+      max-width: 1080px;
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 22px;
+      align-items: stretch;
+    }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+
+    /* Skeuomorphic outer housing around WebGL viewport */
+    .stage-housing {
+      position: relative;
+      border-radius: 34px;
+      padding: 14px;
+      background: linear-gradient(145deg, #2b2f3a 0%, #191b22 100%);
+      box-shadow:
+        inset 0 2px 2px rgba(255, 255, 255, 0.16),
+        inset 0 -3px 6px rgba(0, 0, 0, 0.7),
+        0 24px 50px rgba(0, 0, 0, 0.65);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .stage-bezel {
+      position: relative;
+      width: 100%;
+      height: 500px;
+      border-radius: 24px;
+      overflow: hidden;
+      background: #14161c;
+      box-shadow:
+        inset 0 6px 16px rgba(0, 0, 0, 0.8),
+        inset 0 -2px 4px rgba(255, 255, 255, 0.12);
+      cursor: grab;
+      touch-action: none;
+    }
+    .stage-bezel:active { cursor: grabbing; }
+    #glCanvas { width: 100%; height: 100%; display: block; }
+
+    /* Engraved LCD readout strip */
+    .readout-bar {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 16px;
+      background: linear-gradient(180deg, #0c0e12 0%, #151820 100%);
+      box-shadow:
+        inset 0 3px 7px rgba(0, 0, 0, 0.85),
+        0 1px 0 rgba(255, 255, 255, 0.1);
+    }
+    .readout-cell { display: flex; flex-direction: column; gap: 2px; }
+    .readout-lbl { font-size: 10px; font-weight: 800; letter-spacing: 1.2px; color: #7e8596; text-transform: uppercase; }
+    .readout-val { font-size: 16px; font-weight: 900; font-variant-numeric: tabular-nums; color: #ffc80a; }
+
+    /* Skeuomorphic tactile control rack */
+    .rack {
+      border-radius: 30px;
+      padding: 20px;
+      background: linear-gradient(160deg, #252832 0%, #171920 100%);
+      box-shadow:
+        inset 0 2px 2px rgba(255, 255, 255, 0.14),
+        inset 0 -4px 8px rgba(0, 0, 0, 0.75),
+        0 20px 40px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .rack-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 12px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .rack-title { font-size: 16px; font-weight: 900; letter-spacing: 0.4px; }
+    .rack-sub { font-size: 12px; color: #969dad; margin-top: 2px; }
+    .led {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #34d399;
+      box-shadow: 0 0 10px #34d399, inset 0 1px 2px rgba(255,255,255,0.7);
+      transition: transform 80ms ease;
+    }
+    .led.pulse { transform: scale(1.45); background: #ffc80a; box-shadow: 0 0 14px #ffc80a; }
+
+    .group-label {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 1.3px;
+      text-transform: uppercase;
+      color: #8f96a8;
+      margin-bottom: 6px;
+    }
+    .btn-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px;
+    }
+    .tactile-key {
+      border: none;
+      border-radius: 13px;
+      padding: 10px 12px;
+      font-size: 12px;
+      font-weight: 800;
+      color: #eef0f5;
+      background: linear-gradient(180deg, #323644 0%, #232630 100%);
+      box-shadow:
+        inset 0 1.5px 1px rgba(255, 255, 255, 0.18),
+        inset 0 -3px 4px rgba(0, 0, 0, 0.5),
+        0 4px 8px rgba(0, 0, 0, 0.45);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      transition: transform 80ms ease, box-shadow 80ms ease;
+    }
+    .tactile-key:active {
+      transform: translateY(2px);
+      box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.7), 0 1px 2px rgba(0, 0, 0, 0.4);
+    }
+    .tactile-key.active {
+      background: linear-gradient(180deg, #ff6a2b 0%, #d4410d 100%);
+      color: #ffffff;
+      box-shadow:
+        inset 0 1.5px 1px rgba(255, 255, 255, 0.35),
+        inset 0 -3px 4px rgba(0, 0, 0, 0.45),
+        0 4px 12px rgba(255, 90, 31, 0.35);
+    }
+    .swatch {
+      width: 12px; height: 12px; border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      flex-shrink: 0;
+    }
+
+    .slider-well {
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: #14161c;
+      box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.75), 0 1px 0 rgba(255, 255, 255, 0.08);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .slider-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 700;
+      color: #b4bac8;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: #ffc80a;
+      cursor: pointer;
+    }
+    .hint {
+      font-size: 11px;
+      color: #848b9c;
+      line-height: 1.5;
+      padding-top: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <!-- 3D WEBGL DIAL STAGE -->
+    <div class="stage-housing">
+      <div id="stageBezel" class="stage-bezel">
+        <canvas id="glCanvas"></canvas>
+      </div>
+
+      <div class="readout-bar">
+        <div class="readout-cell">
+          <span class="readout-lbl">Detent Step</span>
+          <span id="valStep" class="readout-val">0 / 28</span>
+        </div>
+        <div class="readout-cell">
+          <span class="readout-lbl">Active Value</span>
+          <span id="valMapped" class="readout-val">SuperRaw</span>
+        </div>
+        <div class="readout-cell">
+          <span class="readout-lbl">A/M Button</span>
+          <span id="valMode" class="readout-val">AUTO</span>
+        </div>
+        <div class="readout-cell">
+          <span class="readout-lbl">Slide Switch</span>
+          <span id="valSlide" class="readout-val">RAW+LUT</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- SKEUOMORPHIC TEST BENCH -->
+    <div class="rack">
+      <div class="rack-head">
+        <div>
+          <div class="rack-title">Three.js Rolling Dial Lab</div>
+          <div class="rack-sub">PBR Cylindrical Knurls • Inertia + Spring Detents • WebAudio</div>
+        </div>
+        <div id="detentLed" class="led" title="Detent Pulse LED"></div>
+      </div>
+
+      <div>
+        <div class="group-label">Dial Hardware Style</div>
+        <div class="btn-grid" id="dialPresets">
+          <button class="tactile-key active" data-preset="yellow-h">
+            <span class="swatch" style="background:#FFC80A"></span>Yellow LUT Wheel
+          </button>
+          <button class="tactile-key" data-preset="blue-v">
+            <span class="swatch" style="background:#1677FF"></span>Blue EV Wheel
+          </button>
+          <button class="tactile-key" data-preset="red-drum">
+            <span class="swatch" style="background:#C92A37"></span>Red Lens Drum
+          </button>
+          <button class="tactile-key" data-preset="chrome">
+            <span class="swatch" style="background:#D4D8E0"></span>Machined Chrome
+          </button>
+        </div>
+      </div>
+
+      <div>
+        <div class="group-label">Unibody Chassis Socket</div>
+        <div class="btn-grid" id="chassisPresets">
+          <button class="tactile-key active" data-chassis="coral">
+            <span class="swatch" style="background:#DD8A84"></span>!Boring Coral
+          </button>
+          <button class="tactile-key" data-chassis="graphite">
+            <span class="swatch" style="background:#262933"></span>Matte Graphite
+          </button>
+          <button class="tactile-key" data-chassis="cream">
+            <span class="swatch" style="background:#EAE4D7"></span>Polar Cream
+          </button>
+          <button class="tactile-key" data-chassis="slate">
+            <span class="swatch" style="background:#111927"></span>Midnight Slate
+          </button>
+        </div>
+      </div>
+
+      <div class="slider-well">
+        <div class="slider-row"><span>Knurl Teeth Count</span><span id="lblTeeth">28 teeth</span></div>
+        <input id="rngTeeth" type="range" min="16" max="44" step="2" value="28" />
+      </div>
+
+      <div class="slider-well">
+        <div class="slider-row"><span>Detent Spring Snap</span><span id="lblSnap">75%</span></div>
+        <input id="rngSnap" type="range" min="0" max="100" value="75" />
+      </div>
+
+      <div class="slider-well">
+        <div class="slider-row"><span>Surface Finish (Roughness / Metal)</span><span id="lblFinish">Matte Resin</span></div>
+        <input id="rngMetal" type="range" min="0" max="100" value="18" />
+      </div>
+
+      <div>
+        <div class="group-label">3D Toggle Buttons (Click in 3D or Here)</div>
+        <div class="btn-grid">
+          <button id="btnToggleSliders" class="tactile-key">🎛️ Studio: OFF</button>
+          <button id="btnToggleAuto" class="tactile-key">🅰️ Mode: AUTO</button>
+          <button id="btnToggleSlide" class="tactile-key active" style="grid-column: span 2;">🎚️ Slide Switch: TOP (RAW + LUT)</button>
+        </div>
+      </div>
+
+      <div class="btn-grid">
+        <button id="btnFlick" class="tactile-key">⚡ Test High-Speed Flick</button>
+        <button id="btnSound" class="tactile-key active">🔊 Ratchet Audio: ON</button>
+      </div>
+
+      <div class="hint">
+        Click the <b>3D red buttons</b> or <b>vertical slide puck</b> directly in the WebGL scene, or drag/flick the center rolling dial. Move your pointer to tilt the studio key light.
+      </div>
+    </div>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./node_modules/three/build/three.module.js",
+        "three/addons/": "./node_modules/three/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+    const LUT_NAMES = ['SuperRaw', 'Mono Tokyo', 'Mono Expired', 'Curiosity', 'Analog Gold', 'Cine 800T', 'Slide Pop'];
+    const LENS_NAMES = ['0.5×', '1×', '2×', '5×', '8×'];
+
+    const DIAL_PRESETS = {
+      'yellow-h': { color: 0xffc80a, orientation: 'horizontal', rollAxis: 'y', metalness: 0.12, roughness: 0.34, clearcoat: 0.45, mode: 'lut' },
+      'blue-v': { color: 0x1677ff, orientation: 'vertical', rollAxis: 'x', metalness: 0.16, roughness: 0.30, clearcoat: 0.55, mode: 'ev' },
+      'red-drum': { color: 0xc92a37, orientation: 'horizontal', rollAxis: 'x', metalness: 0.12, roughness: 0.28, clearcoat: 0.65, mode: 'drum' },
+      'chrome': { color: 0xd9dde6, orientation: 'horizontal', rollAxis: 'y', metalness: 0.92, roughness: 0.18, clearcoat: 0.85, mode: 'lut' },
+    };
+
+    const CHASSIS_PRESETS = {
+      coral: { color: 0xdd8a84, pocketColor: 0xb86a64, roughness: 0.62, metalness: 0.04 },
+      graphite: { color: 0x262933, pocketColor: 0x13151b, roughness: 0.58, metalness: 0.12 },
+      cream: { color: 0xeae4d7, pocketColor: 0xc6beaa, roughness: 0.54, metalness: 0.04 },
+      slate: { color: 0x131c2b, pocketColor: 0x080c14, roughness: 0.46, metalness: 0.2 },
+    };
+
+    const state = {
+      presetKey: 'yellow-h',
+      chassisKey: 'coral',
+      teeth: 28,
+      snapStrength: 0.75,
+      metalOverride: 0.18,
+      audioOn: true,
+      angle: 0,
+      velocity: 0,
+      dragging: false,
+      lastPointer: { x: 0, y: 0 },
+      lastDetentIdx: 0,
+      lightTarget: { x: 2.2, y: 3.4 },
+      slidersOn: false,
+      manualOn: false,
+      slideTop: true,
+      slidersPress: 0,
+      autoPress: 0,
+      slideY: 0.56,
+    };
+
+    // WebAudio procedural ratchet & switch clack
+    let audioCtx = null;
+    function playSwitchClack(heavy = false) {
+      if (!state.audioOn) return;
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(heavy ? 360 : 540, now);
+      osc.frequency.exponentialRampToValueAtTime(85, now + 0.036);
+      gain.gain.setValueAtTime(heavy ? 0.24 : 0.18, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.042);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.045);
+
+      const led = document.getElementById('detentLed');
+      led.classList.add('pulse');
+      clearTimeout(led._t);
+      led._t = setTimeout(() => led.classList.remove('pulse'), 110);
+    }
+
+    function playRatchetTick(speed = 0.2) {
+      if (!state.audioOn) return;
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const now = audioCtx.currentTime;
+      const freqBoost = Math.min(450, Math.abs(speed) * 900);
+
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1450 + freqBoost, now);
+      osc.frequency.exponentialRampToValueAtTime(110, now + 0.022);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.026);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.028);
+
+      const led = document.getElementById('detentLed');
+      led.classList.add('pulse');
+      clearTimeout(led._t);
+      led._t = setTimeout(() => led.classList.remove('pulse'), 90);
+    }
+
+    // Three.js Scene Setup
+    const canvas = document.getElementById('glCanvas');
+    const bezel = document.getElementById('stageBezel');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x14161c);
+
+    // Softbox studio IBL environment for buttery-smooth PBR clearcoat & metallic reflections
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = 0.55;
+
+    const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
+    camera.position.set(0, 0.35, 7.6);
+    camera.lookAt(0, 0, 0);
+
+    // Studio Lighting Rig
+    const hemi = new THREE.HemisphereLight(0xfff5ee, 0x1a1c24, 0.85);
+    scene.add(hemi);
+
+    const keyLight = new THREE.DirectionalLight(0xfffaf2, 2.6);
+    keyLight.position.set(2.2, 3.6, 4.5);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.camera.near = 1;
+    keyLight.shadow.camera.far = 15;
+    keyLight.shadow.camera.left = -3.5;
+    keyLight.shadow.camera.right = 3.5;
+    keyLight.shadow.camera.top = 3.5;
+    keyLight.shadow.camera.bottom = -3.5;
+    keyLight.shadow.bias = -0.0003;
+    keyLight.shadow.normalBias = 0.025;
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.95);
+    rimLight.position.set(-3.2, -1.8, 2.5);
+    scene.add(rimLight);
+
+    const warmFill = new THREE.PointLight(0xffb48a, 1.1, 12);
+    warmFill.position.set(-2.0, 1.5, 3.2);
+    scene.add(warmFill);
+
+    // Procedural subtle grain bump texture for matte soft-touch skeuomorphism
+    function createMicroGrainTexture() {
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 128;
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(128, 128);
+      for (let i = 0; i < img.data.length; i += 4) {
+        const v = 118 + Math.floor(Math.random() * 20);
+        img.data[i] = v; img.data[i + 1] = v; img.data[i + 2] = v; img.data[i + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(6, 6);
+      return tex;
+    }
+    const microGrainTex = createMicroGrainTexture();
+
+    // Procedural drum number texture for Red Lens Drum mode
+    function createDrumLabelTexture(bgHex) {
+      const c = document.createElement('canvas');
+      c.width = 1024; c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#' + bgHex.toString(16).padStart(6, '0');
+      ctx.fillRect(0, 0, c.width, c.height);
+
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      for (let i = 0; i < 30; i++) ctx.fillRect(i * (c.width / 30), 0, 4, c.height);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 84px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const labels = ['0.5', '1', '2', '5', '8'];
+      labels.forEach((lbl, idx) => {
+        const x = (idx + 0.5) * (c.width / labels.length);
+        ctx.fillText(lbl, x, c.height / 2);
+      });
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    // Build Sculpted Recessed Chassis Plate with Carved Pocket
+    const chassisGroup = new THREE.Group();
+    scene.add(chassisGroup);
+
+    const chassisMat = new THREE.MeshPhysicalMaterial({
+      color: CHASSIS_PRESETS.coral.color,
+      roughness: 0.6,
+      metalness: 0.05,
+      bumpMap: microGrainTex,
+      bumpScale: 0.008,
+      clearcoat: 0.08,
+    });
+
+    const pocketMat = new THREE.MeshPhysicalMaterial({
+      color: CHASSIS_PRESETS.coral.pocketColor,
+      roughness: 0.72,
+      metalness: 0.04,
+      bumpMap: microGrainTex,
+      bumpScale: 0.01,
+    });
+
+    function buildRoundedRectShape(w, h, r) {
+      const s = new THREE.Shape();
+      const hw = w / 2, hh = h / 2;
+      s.moveTo(-hw + r, -hh);
+      s.lineTo(hw - r, -hh);
+      s.absarc(hw - r, -hh + r, r, -Math.PI / 2, 0, false);
+      s.lineTo(hw, hh - r);
+      s.absarc(hw - r, hh - r, r, 0, Math.PI / 2, false);
+      s.lineTo(-hw + r, hh);
+      s.absarc(-hw + r, hh - r, r, Math.PI / 2, Math.PI, false);
+      s.lineTo(-hw, -hh + r);
+      s.absarc(-hw + r, -hh + r, r, Math.PI, Math.PI * 1.5, false);
+      return s;
+    }
+
+    function createCircleButtonTexture(kind) {
+      const c = document.createElement('canvas');
+      c.width = 256; c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#C92A37';
+      ctx.fillRect(0, 0, 256, 256);
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.fillStyle = '#ffffff';
+      if (kind === 'sliders') {
+        ctx.lineWidth = 14;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(64, 98); ctx.lineTo(192, 98); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(64, 158); ctx.lineTo(192, 158); ctx.stroke();
+        ctx.beginPath(); ctx.arc(104, 98, 17, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(154, 158, 17, 0, Math.PI * 2); ctx.fill();
+      } else {
+        ctx.font = '900 124px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(kind, 128, 134);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    const slidersTex = createCircleButtonTexture('sliders');
+    const autoATex = createCircleButtonTexture('A');
+    const autoMTex = createCircleButtonTexture('M');
+
+    let chassisMesh = null;
+    let pocketFloorMesh = null;
+    let indexPipMesh = null;
+    let btnSlidersMesh = null;
+    let btnAutoMesh = null;
+    let slidePuckMesh = null;
+    let slideHitMesh = null;
+
+    const redBodyMat = new THREE.MeshPhysicalMaterial({
+      color: 0xc92a37,
+      roughness: 0.34,
+      metalness: 0.08,
+      clearcoat: 0.45,
+      clearcoatRoughness: 0.25,
+    });
+
+    const slidersTopMat = new THREE.MeshPhysicalMaterial({
+      map: slidersTex,
+      roughness: 0.34,
+      metalness: 0.08,
+      clearcoat: 0.45,
+    });
+
+    const autoTopMat = new THREE.MeshPhysicalMaterial({
+      map: autoATex,
+      roughness: 0.34,
+      metalness: 0.08,
+      clearcoat: 0.45,
+    });
+
+    function buildCirclePath(cx, cy, r) {
+      const p = new THREE.Path();
+      p.absarc(cx, cy, r, 0, Math.PI * 2, false);
+      return p;
+    }
+
+    function buildRoundedRectPath(cx, cy, w, h, r) {
+      const p = new THREE.Path();
+      const hw = w / 2, hh = h / 2;
+      p.moveTo(cx - hw + r, cy - hh);
+      p.lineTo(cx + hw - r, cy - hh);
+      p.absarc(cx + hw - r, cy - hh + r, r, -Math.PI / 2, 0, false);
+      p.lineTo(cx + hw, cy + hh - r);
+      p.absarc(cx + hw - r, cy + hh - r, r, 0, Math.PI / 2, false);
+      p.lineTo(cx - hw + r, cy + hh);
+      p.absarc(cx - hw + r, cy + hh - r, r, Math.PI / 2, Math.PI, false);
+      p.lineTo(cx - hw, cy - hh + r);
+      p.absarc(cx - hw + r, cy - hh + r, r, Math.PI, Math.PI * 1.5, false);
+      return p;
+    }
+
+    function build3DCapCylinder(radius, height, topMat) {
+      const group = new THREE.Group();
+      const bevelR = 0.075;
+      const bevelSteps = 14;
+      const halfH = height / 2;
+
+      // Smooth LatheGeometry profile with flared base and rounded 3D bevel shoulder
+      const pts = [
+        new THREE.Vector2(0, -halfH),
+        new THREE.Vector2(radius * 1.035, -halfH),
+        new THREE.Vector2(radius, halfH - bevelR),
+      ];
+      for (let i = 1; i <= bevelSteps; i++) {
+        const a = (i / bevelSteps) * (Math.PI / 2);
+        const rx = (radius - bevelR) + bevelR * Math.cos(a);
+        const ry = (halfH - bevelR) + bevelR * Math.sin(a);
+        pts.push(new THREE.Vector2(rx, ry));
+      }
+      pts.push(new THREE.Vector2(0, halfH));
+
+      const bodyGeo = new THREE.LatheGeometry(pts, 96);
+      bodyGeo.computeVertexNormals();
+      const bodyMesh = new THREE.Mesh(bodyGeo, redBodyMat);
+      bodyMesh.rotation.x = Math.PI / 2; // face +Z
+      bodyMesh.castShadow = true;
+      bodyMesh.receiveShadow = true;
+      group.add(bodyMesh);
+
+      if (topMat && topMat !== redBodyMat) {
+        // CircleGeometry sits inside the beveled top face with standard upright XY UVs
+        const capGeo = new THREE.CircleGeometry(radius - bevelR * 1.05, 64);
+        const capMesh = new THREE.Mesh(capGeo, topMat);
+        capMesh.position.z = halfH + 0.002;
+        capMesh.receiveShadow = true;
+        group.add(capMesh);
+      }
+
+      return group;
+    }
+
+    function rebuildChassis(orientation) {
+      while (chassisGroup.children.length) {
+        const ch = chassisGroup.children[0];
+        chassisGroup.remove(ch);
+        ch.geometry?.dispose();
+      }
+
+      const outerW = 5.65, outerH = 3.35;
+      const holeW = orientation === 'horizontal' ? 2.58 : 1.62;
+      const holeH = orientation === 'horizontal' ? 1.62 : 2.58;
+
+      const plateShape = buildRoundedRectShape(outerW, outerH, 0.52);
+      // Center dial pocket
+      plateShape.holes.push(buildRoundedRectShape(holeW, holeH, 0.28));
+      // Left top circular pocket (Sliders button)
+      plateShape.holes.push(buildCirclePath(-2.05, 0.62, 0.54));
+      // Left bottom circular pocket (A/M toggle button)
+      plateShape.holes.push(buildCirclePath(-2.05, -0.62, 0.54));
+      // Right vertical pill pocket (Slide toggle switch)
+      plateShape.holes.push(buildRoundedRectPath(2.05, 0, 1.08, 2.24, 0.54));
+
+      const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
+        depth: 0.56,
+        curveSegments: 64,
+        bevelEnabled: true,
+        bevelThickness: 0.09,
+        bevelSize: 0.07,
+        bevelSegments: 20,
+      });
+      plateGeo.translate(0, 0, -0.35);
+      chassisMesh = new THREE.Mesh(plateGeo, chassisMat);
+      chassisMesh.castShadow = true;
+      chassisMesh.receiveShadow = true;
+      chassisGroup.add(chassisMesh);
+
+      // Deep carved pocket floors behind wheel & toggle sockets
+      const floorGeo = new THREE.BoxGeometry(holeW + 0.4, holeH + 0.4, 0.2);
+      pocketFloorMesh = new THREE.Mesh(floorGeo, pocketMat);
+      pocketFloorMesh.position.set(0, 0, -0.78);
+      pocketFloorMesh.receiveShadow = true;
+      chassisGroup.add(pocketFloorMesh);
+
+      const backRimGeo = new THREE.BoxGeometry(holeW + 0.3, holeH + 0.3, 0.5);
+      const backRim = new THREE.Mesh(backRimGeo, pocketMat);
+      backRim.position.set(0, 0, -0.95);
+      chassisGroup.add(backRim);
+
+      // Recessed socket floors for Left Buttons & Right Slide Switch
+      const leftBackGeo = new THREE.BoxGeometry(1.3, 2.6, 0.15);
+      const leftBack = new THREE.Mesh(leftBackGeo, pocketMat);
+      leftBack.position.set(-2.05, 0, -0.18);
+      leftBack.receiveShadow = true;
+      chassisGroup.add(leftBack);
+
+      const rightBackGeo = new THREE.BoxGeometry(1.3, 2.5, 0.15);
+      const rightBack = new THREE.Mesh(rightBackGeo, pocketMat);
+      rightBack.position.set(2.05, 0, -0.18);
+      rightBack.receiveShadow = true;
+      chassisGroup.add(rightBack);
+
+      // 3D Left-Top Sliders Dome Button
+      btnSlidersMesh = build3DCapCylinder(0.45, 0.34, slidersTopMat);
+      btnSlidersMesh.position.set(-2.05, 0.62, 0.14);
+      btnSlidersMesh.userData = { control: 'sliders' };
+      chassisGroup.add(btnSlidersMesh);
+
+      // 3D Left-Bottom A/M Dome Toggle Button
+      btnAutoMesh = build3DCapCylinder(0.45, 0.34, autoTopMat);
+      btnAutoMesh.position.set(-2.05, -0.62, 0.14);
+      btnAutoMesh.userData = { control: 'auto' };
+      chassisGroup.add(btnAutoMesh);
+
+      // 3D Right Vertical Slide Switch Puck
+      slidePuckMesh = build3DCapCylinder(0.45, 0.34, redBodyMat);
+      slidePuckMesh.position.set(2.05, state.slideY, 0.14);
+      slidePuckMesh.userData = { control: 'slide' };
+      chassisGroup.add(slidePuckMesh);
+
+      // Invisible hit plane over the entire vertical slide slot so clicking anywhere in the slot toggles it
+      const hitGeo = new THREE.PlaneGeometry(1.15, 2.3);
+      const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+      slideHitMesh = new THREE.Mesh(hitGeo, hitMat);
+      slideHitMesh.position.set(2.05, 0, 0.28);
+      slideHitMesh.userData = { control: 'slide' };
+      chassisGroup.add(slideHitMesh);
+
+      // Engraved metallic index pip beside the wheel socket
+      const pipGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.06, 24);
+      pipGeo.rotateX(Math.PI / 2);
+      const pipMat = new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.85, roughness: 0.2 });
+      indexPipMesh = new THREE.Mesh(pipGeo, pipMat);
+      if (orientation === 'horizontal') indexPipMesh.position.set(0, holeH / 2 + 0.28, 0.29);
+      else indexPipMesh.position.set(-(holeW / 2 + 0.28), 0, 0.29);
+      chassisGroup.add(indexPipMesh);
+    }
+
+    // Build True 3D Knurled Rolling Wheel Mesh
+    const wheelHolder = new THREE.Group();
+    scene.add(wheelHolder);
+
+    const wheelMat = new THREE.MeshPhysicalMaterial({
+      color: DIAL_PRESETS['yellow-h'].color,
+      metalness: 0.14,
+      roughness: 0.32,
+      clearcoat: 0.48,
+      clearcoatRoughness: 0.22,
+    });
+
+    let wheelMesh = null;
+
+    function rebuildWheel() {
+      if (wheelMesh) {
+        wheelHolder.remove(wheelMesh);
+        wheelMesh.geometry.dispose();
+      }
+      const preset = DIAL_PRESETS[state.presetKey];
+      const isDrum = preset.mode === 'drum';
+
+      if (isDrum) {
+        const geo = new THREE.CylinderGeometry(0.68, 0.68, 1.55, 128, 16);
+        const drumMat = new THREE.MeshPhysicalMaterial({
+          map: createDrumLabelTexture(preset.color),
+          metalness: state.metalOverride * 0.4,
+          roughness: 0.26,
+          clearcoat: 0.7,
+        });
+        wheelMesh = new THREE.Mesh(geo, drumMat);
+        wheelMesh.rotation.set(0, 0, Math.PI / 2);
+      } else {
+        // Crisp beveled gear teeth (ExtrudeGeometry) inside the smooth carved socket
+        const radius = 1.14;
+        const toothDepth = 0.052;
+        const teeth = state.teeth;
+        const shape = new THREE.Shape();
+        const pts = teeth * 4;
+        for (let i = 0; i < pts; i++) {
+          const t = i / pts;
+          const a = t * Math.PI * 2;
+          const phase = i % 4;
+          const r = (phase === 1 || phase === 2) ? radius + toothDepth : radius - toothDepth * 0.35;
+          const x = Math.cos(a) * r;
+          const y = Math.sin(a) * r;
+          if (i === 0) shape.moveTo(x, y);
+          else shape.lineTo(x, y);
+        }
+        shape.closePath();
+
+        const wheelThickness = 1.32;
+        const geo = new THREE.ExtrudeGeometry(shape, {
+          depth: wheelThickness,
+          bevelEnabled: true,
+          bevelThickness: 0.045,
+          bevelSize: 0.035,
+          bevelSegments: 3,
+          curveSegments: 1,
+        });
+        geo.translate(0, 0, -wheelThickness / 2);
+        wheelMesh = new THREE.Mesh(geo, wheelMat);
+
+        if (preset.orientation === 'horizontal') {
+          wheelMesh.rotation.set(Math.PI / 2, 0, 0);
+        } else {
+          wheelMesh.rotation.set(0, Math.PI / 2, 0);
+        }
+      }
+
+      wheelMesh.castShadow = true;
+      wheelMesh.receiveShadow = true;
+
+      wheelHolder.rotation.set(0, 0, 0);
+      // Seat cylinder halfway back into the carved pocket so its curved gear face protrudes cleanly
+      wheelHolder.position.set(0, 0, isDrum ? -0.24 : -0.58);
+      wheelHolder.add(wheelMesh);
+    }
+
+    function applyDialPreset(key) {
+      state.presetKey = key;
+      const p = DIAL_PRESETS[key];
+      wheelMat.color.setHex(p.color);
+      wheelMat.metalness = Math.max(p.metalness, state.metalOverride);
+      wheelMat.roughness = Math.max(0.14, p.roughness - state.metalOverride * 0.18);
+      wheelMat.clearcoat = p.clearcoat;
+      rebuildChassis(p.orientation);
+      rebuildWheel();
+      updateReadout();
+    }
+
+    function applyChassisPreset(key) {
+      state.chassisKey = key;
+      const c = CHASSIS_PRESETS[key];
+      chassisMat.color.setHex(c.color);
+      chassisMat.roughness = c.roughness;
+      chassisMat.metalness = c.metalness;
+      pocketMat.color.setHex(c.pocketColor);
+    }
+
+    function syncToggleUi() {
+      document.getElementById('valMode').textContent = state.manualOn ? 'MANUAL' : 'AUTO';
+      document.getElementById('valSlide').textContent = state.slideTop ? 'RAW+LUT' : 'LUT .JPG';
+
+      const bSliders = document.getElementById('btnToggleSliders');
+      bSliders.classList.toggle('active', state.slidersOn);
+      bSliders.textContent = state.slidersOn ? '🎛️ Studio: ON' : '🎛️ Studio: OFF';
+
+      const bAuto = document.getElementById('btnToggleAuto');
+      bAuto.classList.toggle('active', state.manualOn);
+      bAuto.textContent = state.manualOn ? '🅼 Mode: MANUAL' : '🅰️ Mode: AUTO';
+
+      const bSlide = document.getElementById('btnToggleSlide');
+      bSlide.classList.toggle('active', state.slideTop);
+      bSlide.textContent = state.slideTop ? '🎚️ Slide Switch: TOP (RAW + LUT)' : '🎚️ Slide Switch: BOTTOM (LUT .JPG)';
+
+      autoTopMat.map = state.manualOn ? autoMTex : autoATex;
+      autoTopMat.needsUpdate = true;
+    }
+
+    function toggleSliders() {
+      state.slidersOn = !state.slidersOn;
+      state.slidersPress = 1;
+      playSwitchClack(false);
+      syncToggleUi();
+    }
+
+    function toggleAutoManual() {
+      state.manualOn = !state.manualOn;
+      state.autoPress = 1;
+      playSwitchClack(false);
+      syncToggleUi();
+    }
+
+    function toggleSlideSwitch() {
+      state.slideTop = !state.slideTop;
+      playSwitchClack(true);
+      syncToggleUi();
+    }
+
+    function updateReadout() {
+      const p = DIAL_PRESETS[state.presetKey];
+      const stepRad = (Math.PI * 2) / state.teeth;
+      const idx = Math.round(state.angle / stepRad);
+      const wrappedStep = ((idx % state.teeth) + state.teeth) % state.teeth;
+
+      document.getElementById('valStep').textContent = `${wrappedStep} / ${state.teeth}`;
+
+      if (p.mode === 'lut') {
+        const lIdx = ((idx % LUT_NAMES.length) + LUT_NAMES.length) % LUT_NAMES.length;
+        document.getElementById('valMapped').textContent = LUT_NAMES[lIdx];
+      } else if (p.mode === 'ev') {
+        const ev = Math.max(-2, Math.min(2, idx * 0.1));
+        document.getElementById('valMapped').textContent = `${ev >= 0 ? '+' : ''}${ev.toFixed(1)} EV`;
+      } else {
+        const lIdx = ((idx % LENS_NAMES.length) + LENS_NAMES.length) % LENS_NAMES.length;
+        document.getElementById('valMapped').textContent = LENS_NAMES[lIdx];
+      }
+      syncToggleUi();
+    }
+
+    // Raycaster for 3D Buttons & Slide Switch + Pointer Drag/Flick for Dial
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+
+    function getHitControl(clientX, clientY) {
+      const rect = bezel.getBoundingClientRect();
+      pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNdc, camera);
+      const targets = [btnSlidersMesh, btnAutoMesh, slidePuckMesh, slideHitMesh].filter(Boolean);
+      const hits = raycaster.intersectObjects(targets, true);
+      for (const h of hits) {
+        let obj = h.object;
+        while (obj) {
+          if (obj.userData?.control) return obj.userData.control;
+          obj = obj.parent;
+        }
+      }
+      return null;
+    }
+
+    bezel.addEventListener('pointerdown', (e) => {
+      const hit = getHitControl(e.clientX, e.clientY);
+      if (hit === 'sliders') { toggleSliders(); return; }
+      if (hit === 'auto') { toggleAutoManual(); return; }
+      if (hit === 'slide') { toggleSlideSwitch(); return; }
+
+      state.dragging = true;
+      state.velocity = 0;
+      state.lastPointer = { x: e.clientX, y: e.clientY };
+      bezel.setPointerCapture(e.pointerId);
+    });
+
+    bezel.addEventListener('pointermove', (e) => {
+      const rect = bezel.getBoundingClientRect();
+      const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
+      const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+      state.lightTarget = { x: 2.2 + nx * 2.4, y: 3.4 - ny * 2.0 };
+
+      if (!state.dragging) {
+        const hover = getHitControl(e.clientX, e.clientY);
+        bezel.style.cursor = hover ? 'pointer' : 'grab';
+        return;
+      }
+      const dx = e.clientX - state.lastPointer.x;
+      const dy = e.clientY - state.lastPointer.y;
+      state.lastPointer = { x: e.clientX, y: e.clientY };
+
+      const rollAxis = DIAL_PRESETS[state.presetKey].rollAxis;
+      const delta = rollAxis === 'y' ? dx * 0.011 : dy * 0.011;
+      state.angle += delta;
+      state.velocity = delta;
+    });
+
+    bezel.addEventListener('pointerup', () => { state.dragging = false; });
+    bezel.addEventListener('pointercancel', () => { state.dragging = false; });
+    bezel.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      state.velocity += (e.deltaY || e.deltaX) * 0.00075;
+    }, { passive: false });
+
+    // UI Controls Wiring
+    document.querySelectorAll('#dialPresets .tactile-key').forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll('#dialPresets .tactile-key').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        playRatchetTick(0.4);
+        applyDialPreset(btn.dataset.preset);
+      };
+    });
+
+    document.querySelectorAll('#chassisPresets .tactile-key').forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll('#chassisPresets .tactile-key').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        playRatchetTick(0.2);
+        applyChassisPreset(btn.dataset.chassis);
+      };
+    });
+
+    document.getElementById('rngTeeth').oninput = (e) => {
+      state.teeth = Number(e.target.value);
+      document.getElementById('lblTeeth').textContent = `${state.teeth} teeth`;
+      rebuildWheel();
+      updateReadout();
+    };
+
+    document.getElementById('rngSnap').oninput = (e) => {
+      state.snapStrength = Number(e.target.value) / 100;
+      document.getElementById('lblSnap').textContent = `${e.target.value}%`;
+    };
+
+    document.getElementById('rngMetal').oninput = (e) => {
+      state.metalOverride = Number(e.target.value) / 100;
+      const lbl = state.metalOverride > 0.65 ? 'Brushed Anodized' : state.metalOverride > 0.3 ? 'Satin Polymer' : 'Matte Resin';
+      document.getElementById('lblFinish').textContent = lbl;
+      wheelMat.metalness = state.metalOverride;
+      wheelMat.roughness = Math.max(0.14, 0.44 - state.metalOverride * 0.25);
+    };
+
+    document.getElementById('btnToggleSliders').onclick = toggleSliders;
+    document.getElementById('btnToggleAuto').onclick = toggleAutoManual;
+    document.getElementById('btnToggleSlide').onclick = toggleSlideSwitch;
+
+    document.getElementById('btnFlick').onclick = () => {
+      state.velocity = (Math.random() > 0.5 ? 1 : -1) * 0.28;
+    };
+
+    document.getElementById('btnSound').onclick = (e) => {
+      state.audioOn = !state.audioOn;
+      e.currentTarget.classList.toggle('active', state.audioOn);
+      e.currentTarget.textContent = state.audioOn ? '🔊 Ratchet Audio: ON' : '🔇 Ratchet Audio: OFF';
+    };
+
+    // Resize handling
+    function resize() {
+      const w = bezel.clientWidth;
+      const h = bezel.clientHeight;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    window.addEventListener('resize', resize);
+
+    // Animation Loop (Inertia + Spring Detents + Studio Light Tilt)
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const stepRad = (Math.PI * 2) / state.teeth;
+
+      if (!state.dragging) {
+        state.angle += state.velocity;
+        state.velocity *= 0.92;
+
+        // Magnetic detent spring attraction toward nearest tooth
+        if (state.snapStrength > 0.01 && Math.abs(state.velocity) < 0.14) {
+          const targetAngle = Math.round(state.angle / stepRad) * stepRad;
+          const diff = targetAngle - state.angle;
+          state.velocity += diff * (0.04 + state.snapStrength * 0.14);
+          state.velocity *= 0.78;
+        }
+      }
+
+      // Trigger mechanical click whenever crossing a tooth detent
+      const currentDetent = Math.round(state.angle / stepRad);
+      if (currentDetent !== state.lastDetentIdx) {
+        state.lastDetentIdx = currentDetent;
+        playRatchetTick(state.velocity);
+        updateReadout();
+      }
+
+      // Rotate 3D wheel mesh along its axis
+      if (wheelHolder) {
+        const rollAxis = DIAL_PRESETS[state.presetKey].rollAxis;
+        if (rollAxis === 'y') {
+          wheelHolder.rotation.y = state.angle;
+          wheelHolder.rotation.x = 0;
+        } else {
+          wheelHolder.rotation.x = state.angle;
+          wheelHolder.rotation.y = 0;
+        }
+      }
+
+      // Animate 3D Toggle Buttons (spring depression) & Slide Switch Puck (smooth slide snap)
+      if (btnSlidersMesh) {
+        state.slidersPress *= 0.82;
+        const restingZ = state.slidersOn ? 0.06 : 0.14;
+        btnSlidersMesh.position.z += (restingZ - state.slidersPress * 0.11 - btnSlidersMesh.position.z) * 0.3;
+      }
+      if (btnAutoMesh) {
+        state.autoPress *= 0.82;
+        const restingZ = state.manualOn ? 0.08 : 0.14;
+        btnAutoMesh.position.z += (restingZ - state.autoPress * 0.11 - btnAutoMesh.position.z) * 0.3;
+      }
+      if (slidePuckMesh) {
+        const targetY = state.slideTop ? 0.56 : -0.56;
+        state.slideY += (targetY - state.slideY) * 0.24;
+        slidePuckMesh.position.y = state.slideY;
+      }
+
+      // Smoothly move key light with pointer tilt
+      keyLight.position.x += (state.lightTarget.x - keyLight.position.x) * 0.08;
+      keyLight.position.y += (state.lightTarget.y - keyLight.position.y) * 0.08;
+
+      renderer.render(scene, camera);
+    }
+
+    applyDialPreset('yellow-h');
+    applyChassisPreset('coral');
+    resize();
+    animate();
+  </script>
+</body>
+</html>

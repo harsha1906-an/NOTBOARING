@@ -1,19 +1,29 @@
-import React, { useCallback, useState } from 'react';
+import { Canvas, Fill, Shader } from '@shopify/react-native-skia';
+import React, { useCallback, useEffect, useMemo } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   runOnJS,
   useAnimatedStyle,
+  useDerivedValue,
+  useFrameCallback,
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import { useChassisLight } from '@/components/DynamicLightingChassis';
 import { haptics } from '@/services/haptics';
 import { soundEngine } from '@/services/soundEngine';
 import type { CameraSkin } from '@/types/camera';
+import {
+  getBeveledButtonEffect,
+  getKnurledWheelEffect,
+  getSlideTrackEffect,
+  hexToRgbNorm,
+} from '@/utils/hardwareShaders';
 
 /**
- * Tactile 3D circular dome button inside a carved chassis pocket (Top-left Sliders & A/M buttons).
+ * Tactile 3D beveled circular dome button inside a smooth carved socket (Skia GPU shader).
  */
 export function HardwareCircleButton({
   skin,
@@ -28,68 +38,70 @@ export function HardwareCircleButton({
   onPress: () => void;
   children: React.ReactNode;
 }) {
+  const lightVecSV = useChassisLight();
   const pressSV = useSharedValue(0);
+  const effect = useMemo(() => getBeveledButtonEffect(), []);
+  const canvasSize = size + 14;
 
-  const domeStyle = useAnimatedStyle(() => ({
+  const btnRgb = useMemo(
+    () => hexToRgbNorm(active ? skin.shutterCore : skin.accent),
+    [active, skin.accent, skin.shutterCore],
+  );
+  const ringRgb = useMemo(() => hexToRgbNorm(skin.shutterRing), [skin.shutterRing]);
+  const bodyRgb = useMemo(() => hexToRgbNorm(skin.bodyBg), [skin.bodyBg]);
+  const pocketRgb = useMemo(() => hexToRgbNorm(skin.pocketDark), [skin.pocketDark]);
+
+  const uniforms = useDerivedValue(() => {
+    const l = lightVecSV.get();
+    return {
+      uSize: [canvasSize, canvasSize],
+      uPress: pressSV.get(),
+      uBevelRatio: 0.24,
+      uButtonColor: btnRgb,
+      uRingColor: ringRgb,
+      uBodyColor: bodyRgb,
+      uPocketColor: pocketRgb,
+      uLight: [l.x, l.y],
+    };
+  });
+
+  const contentStyle = useAnimatedStyle(() => ({
     transform: [
-      { translateY: pressSV.value * 2.5 },
-      { scale: 1 - pressSV.value * 0.05 },
+      { translateY: pressSV.get() * 2.0 },
+      { scale: 1 - pressSV.get() * 0.04 },
     ],
   }));
 
-  const pocketSize = size + 12;
-
   return (
-    <View
-      style={[
-        styles.circlePocket,
-        {
-          width: pocketSize,
-          height: pocketSize,
-          borderRadius: pocketSize / 2,
-          backgroundColor: skin.pocketDark,
-          borderTopColor: skin.bodyBevelDark,
-          borderBottomColor: skin.pocketHighlight,
-        },
-      ]}
+    <Pressable
+      onPressIn={() => {
+        pressSV.set(withSpring(1, { damping: 20, stiffness: 520 }));
+        haptics.buttonDown();
+      }}
+      onPressOut={() => {
+        pressSV.set(withSpring(0, { damping: 16, stiffness: 360 }));
+        haptics.buttonUp();
+      }}
+      onPress={() => {
+        soundEngine.playSwitch();
+        onPress();
+      }}
+      style={{ width: canvasSize, height: canvasSize, alignItems: 'center', justifyContent: 'center' }}
     >
-      <Pressable
-        onPressIn={() => {
-          pressSV.set(withSpring(1, { damping: 20, stiffness: 500 }));
-          haptics.buttonDown();
-        }}
-        onPressOut={() => {
-          pressSV.set(withSpring(0, { damping: 16, stiffness: 360 }));
-          haptics.buttonUp();
-        }}
-        onPress={() => {
-          soundEngine.playSwitch();
-          onPress();
-        }}
-      >
-        <Animated.View
-          style={[
-            styles.circleDome,
-            {
-              width: size,
-              height: size,
-              borderRadius: size / 2,
-              backgroundColor: active ? skin.shutterCore : skin.accent,
-              borderTopColor: 'rgba(255,255,255,0.38)',
-              borderBottomColor: 'rgba(0,0,0,0.45)',
-            },
-            domeStyle,
-          ]}
-        >
-          {children}
-        </Animated.View>
-      </Pressable>
-    </View>
+      <Canvas style={{ width: canvasSize, height: canvasSize }}>
+        <Fill>
+          <Shader source={effect} uniforms={uniforms} />
+        </Fill>
+      </Canvas>
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.center, contentStyle]}>
+        {children}
+      </Animated.View>
+    </Pressable>
   );
 }
 
 /**
- * Top-center horizontal cylindrical knurled wheel (Yellow in Classic Coral) for rolling through LUTs.
+ * Top-center horizontal 3D knurled gear wheel with inertia, magnetic detent spring snap, and carved smooth socket.
  */
 export function HorizontalKnurledWheel({
   skin,
@@ -106,109 +118,102 @@ export function HorizontalKnurledWheel({
   count: number;
   onIndexChange: (nextIndex: number) => void;
 }) {
-  const [phasePx, setPhasePx] = useState(0);
-  const startIdxSV = useSharedValue(index);
-  const lastIdxSV = useSharedValue(index);
+  const lightVecSV = useChassisLight();
+  const effect = useMemo(() => getKnurledWheelEffect(), []);
+  const canvasW = width + 14;
+  const canvasH = height + 14;
+  const teeth = 26;
+  const stepRad = (Math.PI * 2) / teeth;
 
-  const stepEmit = useCallback(
-    (nextIdx: number, phase: number, changed: boolean) => {
-      setPhasePx(phase);
-      if (changed) {
-        haptics.tick();
-        soundEngine.playDialTick();
-        onIndexChange(nextIdx);
-      }
+  const angleSV = useSharedValue(index * stepRad);
+  const velSV = useSharedValue(0);
+  const draggingSV = useSharedValue(false);
+  const lastStepSV = useSharedValue(index);
+
+  const wheelRgb = useMemo(() => hexToRgbNorm(skin.wheelHorizontal), [skin.wheelHorizontal]);
+  const wheelDarkRgb = useMemo(() => hexToRgbNorm(skin.wheelHorizontalDark), [skin.wheelHorizontalDark]);
+  const bodyRgb = useMemo(() => hexToRgbNorm(skin.bodyBg), [skin.bodyBg]);
+  const pocketRgb = useMemo(() => hexToRgbNorm(skin.pocketDark), [skin.pocketDark]);
+
+  const emitStep = useCallback(
+    (rawStep: number) => {
+      const wrapped = ((rawStep % count) + count) % count;
+      haptics.tick();
+      soundEngine.playDialTick();
+      onIndexChange(wrapped);
     },
-    [onIndexChange],
+    [count, onIndexChange],
   );
+
+  useFrameCallback(() => {
+    'worklet';
+    let a = angleSV.get();
+    let v = velSV.get();
+    if (!draggingSV.get()) {
+      if (Math.abs(v) > 0.0002 || Math.abs((Math.round(a / stepRad) * stepRad) - a) > 0.0005) {
+        a += v;
+        v *= 0.91;
+        if (Math.abs(v) < 0.11) {
+          const target = Math.round(a / stepRad) * stepRad;
+          v += (target - a) * 0.14;
+          v *= 0.76;
+        }
+        angleSV.set(a);
+        velSV.set(v);
+      }
+    }
+    const step = Math.round(a / stepRad);
+    if (step !== lastStepSV.get()) {
+      lastStepSV.set(step);
+      runOnJS(emitStep)(step);
+    }
+  });
 
   const pan = Gesture.Pan()
     .onBegin(() => {
-      startIdxSV.set(index);
-      lastIdxSV.set(index);
+      draggingSV.set(true);
+      velSV.set(0);
     })
-    .onUpdate((e) => {
-      const pxPerStep = 34;
-      const deltaSteps = Math.round(-e.translationX / pxPerStep);
-      const raw = startIdxSV.get() + deltaSteps;
-      const wrapped = ((raw % count) + count) % count;
-      const changed = wrapped !== lastIdxSV.get();
-      if (changed) {
-        lastIdxSV.set(wrapped);
-      }
-      runOnJS(stepEmit)(wrapped, e.translationX % 14, changed);
+    .onChange((e) => {
+      const delta = e.changeX * 0.014;
+      angleSV.set(angleSV.get() + delta);
+      velSV.set(delta);
+    })
+    .onEnd((e) => {
+      draggingSV.set(false);
+      velSV.set(Math.max(-0.35, Math.min(0.35, e.velocityX * 0.00022)));
     });
 
-  const toothCount = 11;
-  const toothSpacing = width / toothCount;
+  const uniforms = useDerivedValue(() => {
+    const l = lightVecSV.get();
+    return {
+      uSize: [canvasW, canvasH],
+      uAngle: angleSV.get(),
+      uTeeth: teeth,
+      uIsVertical: 0,
+      uWheelColor: wheelRgb,
+      uWheelDark: wheelDarkRgb,
+      uBodyColor: bodyRgb,
+      uPocketColor: pocketRgb,
+      uLight: [l.x, l.y],
+    };
+  });
 
   return (
-    <View
-      style={[
-        styles.rectPocket,
-        {
-          width: width + 12,
-          height: height + 12,
-          borderRadius: 18,
-          backgroundColor: skin.pocketDark,
-          borderTopColor: skin.bodyBevelDark,
-          borderBottomColor: skin.pocketHighlight,
-        },
-      ]}
-    >
-      <GestureDetector gesture={pan}>
-        <View style={[styles.wheelBody, { width, height, borderRadius: 12 }]}>
-          <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
-            <Defs>
-              <LinearGradient id="hCylinder" x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor={skin.wheelHorizontalDark} />
-                <Stop offset="0.18" stopColor={skin.wheelHorizontal} />
-                <Stop offset="0.55" stopColor={skin.wheelHorizontal} />
-                <Stop offset="0.88" stopColor={skin.wheelHorizontalDark} />
-                <Stop offset="1" stopColor="#7C3A00" />
-              </LinearGradient>
-            </Defs>
-            <Rect x={0} y={0} width={width} height={height} rx={12} fill="url(#hCylinder)" />
-            {Array.from({ length: toothCount + 2 }).map((_, i) => {
-              const x = ((i * toothSpacing + phasePx) % (width + toothSpacing)) - toothSpacing * 0.5;
-              return (
-                <React.Fragment key={i}>
-                  <Rect
-                    x={x}
-                    y={6}
-                    width={3.5}
-                    height={height - 12}
-                    rx={1.5}
-                    fill="rgba(120, 45, 0, 0.34)"
-                  />
-                  <Rect
-                    x={x + 3.5}
-                    y={8}
-                    width={2}
-                    height={height - 16}
-                    rx={1}
-                    fill="rgba(255, 255, 255, 0.32)"
-                  />
-                </React.Fragment>
-              );
-            })}
-            {/* Bottom curved gear lip shadow */}
-            <Rect
-              x={0}
-              y={height - 12}
-              width={width}
-              height={12}
-              fill="rgba(0,0,0,0.18)"
-            />
-          </Svg>
-        </View>
-      </GestureDetector>
-    </View>
+    <GestureDetector gesture={pan}>
+      <View style={{ width: canvasW, height: canvasH }}>
+        <Canvas style={{ width: canvasW, height: canvasH }}>
+          <Fill>
+            <Shader source={effect} uniforms={uniforms} />
+          </Fill>
+        </Canvas>
+      </View>
+    </GestureDetector>
   );
 }
 
 /**
- * Top-right vertical pill recessed track with sliding 3D puck knob.
+ * Top-right vertical carved pill track with 3D beveled sliding puck (Skia GPU shader).
  */
 export function VerticalSlideSwitch({
   skin,
@@ -223,52 +228,46 @@ export function VerticalSlideSwitch({
   width?: number;
   height?: number;
 }) {
-  const knobSize = width - 4;
-  const travel = height - knobSize - 8;
-  const knobY = useSharedValue(isTop ? 4 : travel + 4);
+  const lightVecSV = useChassisLight();
+  const effect = useMemo(() => getSlideTrackEffect(), []);
+  const canvasW = width + 8;
+  const canvasH = height + 8;
+  const knobYSV = useSharedValue(isTop ? -1 : 1);
 
-  const knobStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: knobY.value }],
-  }));
+  useEffect(() => {
+    knobYSV.set(withSpring(isTop ? -1 : 1, { damping: 16, stiffness: 320 }));
+  }, [isTop, knobYSV]);
 
-  const handlePress = () => {
-    const next = !isTop;
-    knobY.set(withSpring(next ? 4 : travel + 4, { damping: 16, stiffness: 320 }));
-    haptics.switchSnap();
-    soundEngine.playSwitch();
-    onToggle(next);
-  };
+  const knobRgb = useMemo(() => hexToRgbNorm(skin.accent), [skin.accent]);
+  const bodyRgb = useMemo(() => hexToRgbNorm(skin.bodyBg), [skin.bodyBg]);
+  const pocketRgb = useMemo(() => hexToRgbNorm(skin.pocketDark), [skin.pocketDark]);
+
+  const uniforms = useDerivedValue(() => {
+    const l = lightVecSV.get();
+    return {
+      uSize: [canvasW, canvasH],
+      uKnobY: knobYSV.get(),
+      uKnobColor: knobRgb,
+      uBodyColor: bodyRgb,
+      uPocketColor: pocketRgb,
+      uLight: [l.x, l.y],
+    };
+  });
 
   return (
-    <Pressable onPress={handlePress}>
-      <View
-        style={[
-          styles.slideTrack,
-          {
-            width: width + 8,
-            height: height + 8,
-            borderRadius: (width + 8) / 2,
-            backgroundColor: skin.pocketDark,
-            borderTopColor: skin.bodyBevelDark,
-            borderBottomColor: skin.pocketHighlight,
-          },
-        ]}
-      >
-        <Animated.View
-          style={[
-            styles.slideKnob,
-            {
-              width: knobSize,
-              height: knobSize,
-              borderRadius: knobSize / 2,
-              backgroundColor: skin.accent,
-              borderTopColor: 'rgba(255,255,255,0.38)',
-              borderBottomColor: 'rgba(0,0,0,0.48)',
-            },
-            knobStyle,
-          ]}
-        />
-      </View>
+    <Pressable
+      onPress={() => {
+        haptics.switchSnap();
+        soundEngine.playSwitch();
+        onToggle(!isTop);
+      }}
+      style={{ width: canvasW, height: canvasH }}
+    >
+      <Canvas style={{ width: canvasW, height: canvasH }}>
+        <Fill>
+          <Shader source={effect} uniforms={uniforms} />
+        </Fill>
+      </Canvas>
     </Pressable>
   );
 }
@@ -281,8 +280,8 @@ export function RedDrumCounter({
   label,
   onNext,
   onPrev,
-  width = 60,
-  height = 54,
+  width = 56,
+  height = 50,
 }: {
   skin: CameraSkin;
   label: string;
@@ -294,7 +293,7 @@ export function RedDrumCounter({
   const rollSV = useSharedValue(0);
 
   const drumStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: rollSV.value }],
+    transform: [{ translateY: rollSV.get() }],
   }));
 
   const triggerNext = useCallback(() => {
@@ -355,7 +354,7 @@ export function RedDrumCounter({
 }
 
 /**
- * Bottom-center large cobalt-blue 3D shutter button with white `+` cross inside a carved well.
+ * Bottom-center large beveled cobalt-blue 3D shutter button with white `+` cross (Skia GPU shader).
  */
 export function BluePlusShutter({
   skin,
@@ -370,83 +369,83 @@ export function BluePlusShutter({
   countdown: number | null;
   onPress: () => void;
 }) {
+  const lightVecSV = useChassisLight();
   const depth = useSharedValue(0);
+  const effect = useMemo(() => getBeveledButtonEffect(), []);
+  const canvasSize = size + 18;
 
-  const plungerStyle = useAnimatedStyle(() => ({
+  const btnRgb = useMemo(() => hexToRgbNorm(skin.shutterCore), [skin.shutterCore]);
+  const ringRgb = useMemo(() => hexToRgbNorm(skin.shutterRing), [skin.shutterRing]);
+  const bodyRgb = useMemo(() => hexToRgbNorm(skin.bodyBg), [skin.bodyBg]);
+  const pocketRgb = useMemo(() => hexToRgbNorm(skin.pocketDark), [skin.pocketDark]);
+
+  const uniforms = useDerivedValue(() => {
+    const l = lightVecSV.get();
+    return {
+      uSize: [canvasSize, canvasSize],
+      uPress: depth.get(),
+      uBevelRatio: 0.16,
+      uButtonColor: btnRgb,
+      uRingColor: ringRgb,
+      uBodyColor: bodyRgb,
+      uPocketColor: pocketRgb,
+      uLight: [l.x, l.y],
+    };
+  });
+
+  const iconStyle = useAnimatedStyle(() => ({
     transform: [
-      { translateY: depth.value * 3.5 },
-      { scale: 1 - depth.value * 0.05 },
+      { translateY: depth.get() * 2.5 },
+      { scale: 1 - depth.get() * 0.04 },
     ],
   }));
 
-  const pocketSize = size + 16;
-
   return (
-    <View
-      style={[
-        styles.circlePocket,
-        {
-          width: pocketSize,
-          height: pocketSize,
-          borderRadius: pocketSize / 2,
-          backgroundColor: skin.pocketDark,
-          borderTopColor: skin.bodyBevelDark,
-          borderBottomColor: skin.pocketHighlight,
-        },
-      ]}
+    <Pressable
+      disabled={isCapturing}
+      onPressIn={() => {
+        depth.set(withSpring(1, { damping: 20, stiffness: 520 }));
+        haptics.shutterDown();
+      }}
+      onPressOut={() => {
+        depth.set(withSpring(0, { damping: 14, stiffness: 320 }));
+      }}
+      onPress={() => {
+        haptics.shutterRelease();
+        soundEngine.playShutter();
+        onPress();
+      }}
+      accessibilityLabel="Capture Photo"
+      style={{ width: canvasSize, height: canvasSize, alignItems: 'center', justifyContent: 'center' }}
     >
-      <Pressable
-        disabled={isCapturing}
-        onPressIn={() => {
-          depth.set(withSpring(1, { damping: 20, stiffness: 520 }));
-          haptics.shutterDown();
-        }}
-        onPressOut={() => {
-          depth.set(withSpring(0, { damping: 14, stiffness: 320 }));
-        }}
-        onPress={() => {
-          haptics.shutterRelease();
-          soundEngine.playShutter();
-          onPress();
-        }}
-        accessibilityLabel="Capture Photo"
-      >
-        <Animated.View
-          style={[
-            styles.shutterDome,
-            {
-              width: size,
-              height: size,
-              borderRadius: size / 2,
-              backgroundColor: skin.shutterCore,
-              borderColor: skin.shutterRing,
-            },
-            plungerStyle,
-          ]}
-        >
-          {isCapturing ? (
-            <ActivityIndicator color="#FFFFFF" size="large" />
-          ) : countdown != null && countdown > 0 ? (
-            <Text style={styles.countdownNum}>{countdown}</Text>
-          ) : (
-            <View style={styles.plusWrap}>
-              <View style={styles.plusH} />
-              <View style={styles.plusV} />
-            </View>
-          )}
-        </Animated.View>
-      </Pressable>
-    </View>
+      <Canvas style={{ width: canvasSize, height: canvasSize }}>
+        <Fill>
+          <Shader source={effect} uniforms={uniforms} />
+        </Fill>
+      </Canvas>
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.center, iconStyle]}>
+        {isCapturing ? (
+          <ActivityIndicator color="#FFFFFF" size="large" />
+        ) : countdown != null && countdown > 0 ? (
+          <Text style={styles.countdownNum}>{countdown}</Text>
+        ) : (
+          <View style={styles.plusWrap}>
+            <View style={styles.plusH} />
+            <View style={styles.plusV} />
+          </View>
+        )}
+      </Animated.View>
+    </Pressable>
   );
 }
 
 /**
- * Bottom-right vertical cylindrical blue knurled wheel for Exposure / Intensity / Focus adjustment.
+ * Bottom-right vertical 3D knurled blue wheel with inertia + magnetic detent spring snap (Skia GPU shader).
  */
 export function VerticalKnurledWheel({
   skin,
-  width = 62,
-  height = 114,
+  width = 60,
+  height = 112,
   value,
   min,
   max,
@@ -464,122 +463,120 @@ export function VerticalKnurledWheel({
   onChange: (nextVal: number) => void;
   onTapMode: () => void;
 }) {
-  const [phasePx, setPhasePx] = useState(0);
-  const startValSV = useSharedValue(value);
-  const lastStepSV = useSharedValue(Math.round(value / step));
-  const span = Math.max(0.0001, max - min);
+  const lightVecSV = useChassisLight();
+  const effect = useMemo(() => getKnurledWheelEffect(), []);
+  const canvasW = width + 14;
+  const canvasH = height + 14;
+  const teeth = 26;
+  const stepRad = (Math.PI * 2) / teeth;
 
-  const emit = useCallback(
-    (next: number, phase: number, changed: boolean) => {
-      setPhasePx(phase);
-      if (changed) {
-        haptics.tick();
-        soundEngine.playDialTick();
-        onChange(next);
-      }
+  const angleSV = useSharedValue(0);
+  const velSV = useSharedValue(0);
+  const draggingSV = useSharedValue(false);
+  const lastStepSV = useSharedValue(0);
+  const currentValSV = useSharedValue(value);
+
+  useEffect(() => {
+    currentValSV.set(value);
+  }, [currentValSV, value]);
+
+  const wheelRgb = useMemo(() => hexToRgbNorm(skin.wheelVertical), [skin.wheelVertical]);
+  const wheelDarkRgb = useMemo(() => hexToRgbNorm(skin.wheelVerticalDark), [skin.wheelVerticalDark]);
+  const bodyRgb = useMemo(() => hexToRgbNorm(skin.bodyBg), [skin.bodyBg]);
+  const pocketRgb = useMemo(() => hexToRgbNorm(skin.pocketDark), [skin.pocketDark]);
+
+  const emitDeltaStep = useCallback(
+    (deltaSteps: number) => {
+      const next = Math.max(
+        min,
+        Math.min(max, Math.round((currentValSV.get() - deltaSteps * step) / step) * step),
+      );
+      currentValSV.set(next);
+      haptics.tick();
+      soundEngine.playDialTick();
+      onChange(next);
     },
-    [onChange],
+    [currentValSV, max, min, onChange, step],
   );
+
+  useFrameCallback(() => {
+    'worklet';
+    let a = angleSV.get();
+    let v = velSV.get();
+    if (!draggingSV.get()) {
+      if (Math.abs(v) > 0.0002 || Math.abs((Math.round(a / stepRad) * stepRad) - a) > 0.0005) {
+        a += v;
+        v *= 0.91;
+        if (Math.abs(v) < 0.11) {
+          const target = Math.round(a / stepRad) * stepRad;
+          v += (target - a) * 0.14;
+          v *= 0.76;
+        }
+        angleSV.set(a);
+        velSV.set(v);
+      }
+    }
+    const q = Math.round(a / stepRad);
+    const prev = lastStepSV.get();
+    if (q !== prev) {
+      lastStepSV.set(q);
+      runOnJS(emitDeltaStep)(q - prev);
+    }
+  });
+
+  const tap = Gesture.Tap().onEnd(() => {
+    runOnJS(onTapMode)();
+  });
 
   const pan = Gesture.Pan()
     .onBegin(() => {
-      startValSV.set(value);
-      lastStepSV.set(Math.round(value / step));
+      draggingSV.set(true);
+      velSV.set(0);
     })
-    .onUpdate((e) => {
-      const deltaNorm = -e.translationY / 150;
-      let next = startValSV.get() + deltaNorm * span;
-      next = Math.max(min, Math.min(max, next));
-      next = Math.round(next / step) * step;
-      const quantized = Math.round(next / step);
-      const changed = quantized !== lastStepSV.get();
-      if (changed) {
-        lastStepSV.set(quantized);
-      }
-      runOnJS(emit)(next, e.translationY % 12, changed);
+    .onChange((e) => {
+      const delta = e.changeY * 0.016;
+      angleSV.set(angleSV.get() + delta);
+      velSV.set(delta);
+    })
+    .onEnd((e) => {
+      draggingSV.set(false);
+      velSV.set(Math.max(-0.35, Math.min(0.35, e.velocityY * 0.00022)));
     });
 
-  const toothCount = 12;
-  const toothSpacing = height / toothCount;
+  const gesture = Gesture.Exclusive(pan, tap);
+
+  const uniforms = useDerivedValue(() => {
+    const l = lightVecSV.get();
+    return {
+      uSize: [canvasW, canvasH],
+      uAngle: angleSV.get(),
+      uTeeth: teeth,
+      uIsVertical: 1,
+      uWheelColor: wheelRgb,
+      uWheelDark: wheelDarkRgb,
+      uBodyColor: bodyRgb,
+      uPocketColor: pocketRgb,
+      uLight: [l.x, l.y],
+    };
+  });
 
   return (
-    <View
-      style={[
-        styles.rectPocket,
-        {
-          width: width + 12,
-          height: height + 12,
-          borderRadius: 18,
-          backgroundColor: skin.pocketDark,
-          borderTopColor: skin.bodyBevelDark,
-          borderBottomColor: skin.pocketHighlight,
-        },
-      ]}
-    >
-      <GestureDetector gesture={pan}>
-        <Pressable onPress={onTapMode}>
-          <View style={[styles.wheelBody, { width, height, borderRadius: 12 }]}>
-            <Svg width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
-              <Defs>
-                <LinearGradient id="vCylinder" x1="0" y1="0" x2="0" y2="1">
-                  <Stop offset="0" stopColor={skin.wheelVerticalDark} />
-                  <Stop offset="0.22" stopColor={skin.wheelVertical} />
-                  <Stop offset="0.55" stopColor={skin.wheelVertical} />
-                  <Stop offset="0.86" stopColor={skin.wheelVerticalDark} />
-                  <Stop offset="1" stopColor="#052157" />
-                </LinearGradient>
-              </Defs>
-              <Rect x={0} y={0} width={width} height={height} rx={12} fill="url(#vCylinder)" />
-              {Array.from({ length: toothCount + 2 }).map((_, i) => {
-                const y = ((i * toothSpacing + phasePx) % (height + toothSpacing)) - toothSpacing * 0.5;
-                return (
-                  <React.Fragment key={i}>
-                    <Rect
-                      x={5}
-                      y={y}
-                      width={width - 10}
-                      height={3}
-                      rx={1.5}
-                      fill="rgba(4, 24, 68, 0.42)"
-                    />
-                    <Rect
-                      x={7}
-                      y={y + 3}
-                      width={width - 14}
-                      height={1.8}
-                      rx={1}
-                      fill="rgba(255, 255, 255, 0.28)"
-                    />
-                  </React.Fragment>
-                );
-              })}
-            </Svg>
-          </View>
-        </Pressable>
-      </GestureDetector>
-    </View>
+    <GestureDetector gesture={gesture}>
+      <View style={{ width: canvasW, height: canvasH }}>
+        <Canvas style={{ width: canvasW, height: canvasH }}>
+          <Fill>
+            <Shader source={effect} uniforms={uniforms} />
+          </Fill>
+        </Canvas>
+      </View>
+    </GestureDetector>
   );
 }
 
 const styles = StyleSheet.create({
-  circlePocket: {
+  center: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderTopWidth: 2,
-    borderLeftWidth: 1.5,
-    borderRightWidth: 1,
-    borderBottomWidth: 1.5,
-  },
-  circleDome: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderTopWidth: 2,
-    borderBottomWidth: 3.5,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.42,
-    shadowRadius: 5,
-    elevation: 7,
   },
   rectPocket: {
     alignItems: 'center',
@@ -588,30 +585,6 @@ const styles = StyleSheet.create({
     borderLeftWidth: 1.5,
     borderRightWidth: 1,
     borderBottomWidth: 1.5,
-  },
-  wheelBody: {
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.45,
-    shadowRadius: 5,
-    elevation: 7,
-  },
-  slideTrack: {
-    padding: 4,
-    borderTopWidth: 2,
-    borderLeftWidth: 1.5,
-    borderRightWidth: 1,
-    borderBottomWidth: 1.5,
-  },
-  slideKnob: {
-    borderTopWidth: 2,
-    borderBottomWidth: 3.5,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.45,
-    shadowRadius: 5,
-    elevation: 7,
   },
   drumWrap: {
     alignItems: 'center',
@@ -628,16 +601,6 @@ const styles = StyleSheet.create({
     fontSize: 23,
     fontWeight: '900',
     fontVariant: ['tabular-nums'],
-  },
-  shutterDome: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2.5,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.5,
-    shadowRadius: 8,
-    elevation: 10,
   },
   plusWrap: {
     width: 34,
