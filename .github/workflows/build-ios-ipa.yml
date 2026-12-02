@@ -37,7 +37,9 @@ jobs:
           WORKSPACE_NAME="${WORKSPACE_FILE%.xcworkspace}"
           echo "Detected workspace & scheme: ${WORKSPACE_NAME}"
 
+          mkdir -p build
           set -o pipefail
+          set +e
           xcodebuild \
             -workspace "${WORKSPACE_NAME}.xcworkspace" \
             -scheme "${WORKSPACE_NAME}" \
@@ -48,7 +50,25 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            archive
+            archive 2>&1 | tee build/xcodebuild.log
+          XC_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ $XC_STATUS -ne 0 ]; then
+            echo "### Xcode Archive Errors" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            grep -E "error:|fatal error:|Undefined symbols|ARCHIVE FAILED|Command .* failed" build/xcodebuild.log | tail -n 60 | tee -a "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo "---- TAIL OF XCODEBUILD LOG ----"
+            tail -n 100 build/xcodebuild.log
+            exit $XC_STATUS
+          fi
+
+      - name: Upload xcodebuild log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-xcodebuild-log
+          path: ios/build/xcodebuild.log
 
       - name: Package Payload into unsigned .ipa
         run: |
