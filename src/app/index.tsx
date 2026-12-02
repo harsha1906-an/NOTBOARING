@@ -561,7 +561,7 @@ export default function CameraScreen() {
   const handleTapFocus = useCallback(
     (x: number, y: number) => {
       setFocusPoint({ x, y, key: Date.now() });
-      haptics.buttonDown();
+      haptics.focusLock();
       soundEngine.playFocusLock();
       showToast('AF LOCKED');
     },
@@ -595,6 +595,7 @@ export default function CameraScreen() {
   const executeCapture = useCallback(async () => {
     if (isCapturing || !activeLutStrip) return;
     setIsCapturing(true);
+    haptics.shutterActuate();
     soundEngine.playShutter();
     try {
       const record = await captureAndProcessPhoto({
@@ -611,6 +612,7 @@ export default function CameraScreen() {
         supportsRaw,
       });
       await addCapturedPhoto(record);
+      haptics.shutterSaved();
       showToast(record.rawDngUri ? 'SAVED RAW + LUT' : `SAVED ${activeLut.name.toUpperCase()}`);
       if (settings.polaroidReview) {
         setPolaroidItem(record);
@@ -652,7 +654,7 @@ export default function CameraScreen() {
         setCountdown(null);
         executeCapture();
       } else {
-        haptics.tick();
+        haptics.vernierDialTick();
         soundEngine.playDialTick();
         setCountdown(remaining);
       }
@@ -830,7 +832,7 @@ export default function CameraScreen() {
     };
     const curIdx = order.indexOf(blueMode);
     const next = order[(curIdx + 1) % order.length];
-    haptics.buttonDown();
+    haptics.buttonPressRelease();
     soundEngine.playSwitch();
     setBlueMode(next);
     showToast(labels[next]);
@@ -838,19 +840,21 @@ export default function CameraScreen() {
 
   const stepActiveWheelParam = useCallback(
     (dir: -1 | 1) => {
-      haptics.tick();
+      const target = blueConfig.value + dir * blueConfig.step;
+      const clamped = Math.max(blueConfig.min, Math.min(blueConfig.max, target));
+      if (clamped === blueConfig.value) {
+        haptics.boundaryBump();
+        return;
+      }
+      haptics.vernierDialTick();
       soundEngine.playDialTick();
-      const next = Math.max(
-        blueConfig.min,
-        Math.min(blueConfig.max, blueConfig.value + dir * blueConfig.step),
-      );
-      blueConfig.onChange(Number(next.toFixed(3)));
+      blueConfig.onChange(Number(clamped.toFixed(3)));
     },
     [blueConfig],
   );
 
   const selectManualPill = useCallback((mode: BlueWheelMode) => {
-    haptics.buttonDown();
+    haptics.lightImpact();
     soundEngine.playSwitch();
     setBlueMode(mode);
     if (mode === 'shutter' || mode === 'aperture' || mode === 'iso' || mode === 'focus' || mode === 'wb') {
@@ -984,7 +988,7 @@ export default function CameraScreen() {
               <View style={styles.topHudOverlay}>
                 <Pressable
                   onPress={() => {
-                    haptics.buttonDown();
+                    haptics.lightImpact();
                     setLutDrawerOpen((prev) => !prev);
                   }}
                   style={styles.lutBadgePill}
@@ -1017,7 +1021,7 @@ export default function CameraScreen() {
                         <Pressable
                           key={lut.id}
                           onPress={() => {
-                            haptics.tick();
+                            haptics.lutDialTick(0);
                             soundEngine.playDialTick();
                             updateSettings({ activeLutId: lut.id });
                             showToast(`${lut.name.toUpperCase()} • ${Math.round(settings.lutIntensity * 100)}%`);
@@ -1083,7 +1087,7 @@ export default function CameraScreen() {
                     </Pressable>
                     <Pressable
                       onPress={() => {
-                        haptics.switchSnap();
+                        haptics.modeToggle(false);
                         soundEngine.playSwitch();
                         setManual((p) => ({
                           ...p,

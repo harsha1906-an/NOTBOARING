@@ -384,7 +384,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         const currentDetent = Math.round(sim.angle / STEP_RAD);
         if (currentDetent !== sim.lastDetentIdx) {
           sim.lastDetentIdx = currentDetent;
-          haptics.tick();
+          haptics.lutDialTick(sim.velocity);
           soundEngine.playDialTick();
           if (p.lutCount > 0) {
             const wrapped = ((currentDetent % p.lutCount) + p.lutCount) % p.lutCount;
@@ -478,7 +478,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         if (hit === 'slide' && Math.abs(e.translationY) > 14 && Math.abs(e.translationX) < 12) {
           const wantTop = e.translationY < 0;
           if (wantTop !== engine.props.isRawSlideTop) {
-            haptics.switchSnap();
+            haptics.slideSwitch(wantTop);
             soundEngine.playSwitch();
             engine.props.onToggleRawSlide(wantTop);
           }
@@ -517,18 +517,19 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         const hit = hitTestTopDeck(engine, e.x, e.y);
         if (hit === 'sliders') {
           engine.sim.slidersPress = 1;
-          haptics.buttonDown();
+          haptics.buttonPressRelease();
           soundEngine.playSwitch();
           engine.props.onPressSliders();
         } else if (hit === 'auto') {
           engine.sim.autoPress = 1;
-          haptics.buttonDown();
+          haptics.modeToggle(!engine.props.isManual);
           soundEngine.playSwitch();
           engine.props.onToggleAutoManual();
         } else if (hit === 'slide') {
-          haptics.switchSnap();
+          const nextTop = !engine.props.isRawSlideTop;
+          haptics.slideSwitch(nextTop);
           soundEngine.playSwitch();
-          engine.props.onToggleRawSlide(!engine.props.isRawSlideTop);
+          engine.props.onToggleRawSlide(nextTop);
         }
       });
 

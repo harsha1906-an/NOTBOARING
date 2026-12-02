@@ -436,11 +436,15 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         if (currentDetent !== sim.lastWheelDetent) {
           const stepDiff = currentDetent - sim.lastWheelDetent;
           sim.lastWheelDetent = currentDetent;
-          haptics.tick();
-          soundEngine.playDialTick();
           const rawNext = p.blueValue - stepDiff * p.blueStep;
           const clamped = Math.max(p.blueMin, Math.min(p.blueMax, rawNext));
           const snapped = Math.round(clamped / p.blueStep) * p.blueStep;
+          if (rawNext <= p.blueMin - p.blueStep * 0.25 || rawNext >= p.blueMax + p.blueStep * 0.25) {
+            haptics.boundaryBump();
+          } else {
+            haptics.vernierDialTick();
+            soundEngine.playDialTick();
+          }
           p.onBlueChange(Number(snapped.toFixed(3)));
         }
         wheelHolder.rotation.x = sim.wheelAngle;
@@ -531,12 +535,12 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
           engine.sim.drumAngle += dy * 0.012;
           if (engine.sim.drumDragAccum <= -22) {
             engine.sim.drumDragAccum = 0;
-            haptics.tick();
+            haptics.lensDrumSnap();
             soundEngine.playDialTick();
             engine.props.onNextZoom();
           } else if (engine.sim.drumDragAccum >= 22) {
             engine.sim.drumDragAccum = 0;
-            haptics.tick();
+            haptics.lensDrumSnap();
             soundEngine.playDialTick();
             engine.props.onPrevZoom();
           }
@@ -575,7 +579,7 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         if (!engine) return;
         const hit = hitTestBottomDeck(engine, e.x, e.y);
         if (hit === 'gallery') {
-          haptics.switchSnap();
+          haptics.cameraFlip();
           soundEngine.playSwitch();
           engine.props.onLongPressGallery();
         }
@@ -593,11 +597,11 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
           haptics.shutterDown();
           engine.props.onPressShutter();
         } else if (hit === 'drum') {
-          haptics.tick();
+          haptics.lensDrumSnap();
           soundEngine.playDialTick();
           engine.props.onNextZoom();
         } else if (hit === 'gallery') {
-          haptics.buttonDown();
+          haptics.buttonPressRelease();
           engine.props.onPressGallery();
         } else if (hit === 'wheel') {
           engine.props.onTapBlueMode();
