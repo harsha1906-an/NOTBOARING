@@ -1,6 +1,10 @@
 import { Skia, type SkRuntimeEffect } from '@shopify/react-native-skia';
+import type { LutPreset } from '@/types/camera';
 
-const MASTER_CAMERA_SKSL = `
+/**
+ * Pure SkSL shader (avoids GLSL `mod()` in favor of `x - y * floor(x / y)` for universal Skia compatibility).
+ */
+export const MASTER_CAMERA_SKSL = `
 uniform shader src;
 uniform shader lutTex;
 uniform float lutSize;
@@ -32,7 +36,6 @@ float3 sampleLut3D(float3 color) {
   float b1 = min(b0 + 1.0, maxIdx);
   float bFrac = c.b - b0;
 
-  // +0.5 places coordinate at exact pixel center; FilterMode.Linear interpolates R & G cleanly inside each slice
   float2 coord0 = float2(b0 * n + c.r + 0.5, c.g + 0.5);
   float2 coord1 = float2(b1 * n + c.r + 0.5, c.g + 0.5);
 
@@ -45,7 +48,6 @@ half4 main(float2 xy) {
   half4 orig = src.eval(xy);
   float3 rgb = clamp(float3(orig.rgb), 0.0, 1.0);
 
-  // Subtle creative contrast & warmth controls
   if (abs(warmth) > 0.001) {
     rgb.r = clamp(rgb.r + warmth * 0.10, 0.0, 1.0);
     rgb.b = clamp(rgb.b - warmth * 0.10, 0.0, 1.0);
@@ -55,13 +57,11 @@ half4 main(float2 xy) {
     rgb = clamp((rgb - 0.5) * cFactor + 0.5, 0.0, 1.0);
   }
 
-  // Real-time 3D LUT trilinear grading
   if (lutIntensity > 0.001) {
     float3 graded = sampleLut3D(rgb);
     rgb = mix(rgb, graded, clamp(lutIntensity, 0.0, 1.0));
   }
 
-  // Organic silver-halide film grain (peaks in midtones)
   if (grainAmount > 0.001) {
     float lum = lumaOf(rgb);
     float midWeight = 0.35 + 2.6 * lum * (1.0 - lum);
@@ -69,26 +69,25 @@ half4 main(float2 xy) {
     rgb = clamp(rgb + noise * grainAmount * 0.16 * midWeight, 0.0, 1.0);
   }
 
-  // Viewfinder-only Focus Peaking overlay (Sobel gradient edge highlight)
   if (showPeaking > 0.5) {
     float lL = lumaOf(float3(src.eval(xy + float2(-2.0, 0.0)).rgb));
     float lR = lumaOf(float3(src.eval(xy + float2(2.0, 0.0)).rgb));
     float lU = lumaOf(float3(src.eval(xy + float2(0.0, -2.0)).rgb));
     float lD = lumaOf(float3(src.eval(xy + float2(0.0, 2.0)).rgb));
     float edge = abs(lR - lL) + abs(lD - lU);
-    if (edge > 0.22) {
-      float peakMix = clamp((edge - 0.22) * 3.0, 0.0, 0.9);
+    if (edge > 0.20) {
+      float peakMix = clamp((edge - 0.20) * 3.2, 0.0, 0.92);
       rgb = mix(rgb, float3(0.15, 0.98, 0.68), peakMix);
     }
   }
 
-  // Viewfinder-only Zebra highlight clipping indicator
   if (showZebras > 0.5) {
     float lumOut = lumaOf(rgb);
     if (lumOut > 0.94) {
-      float stripe = mod(xy.x + xy.y + zebraPhase, 14.0);
+      float sum = xy.x + xy.y + zebraPhase;
+      float stripe = sum - 14.0 * floor(sum / 14.0);
       if (stripe < 5.0) {
-        rgb = mix(rgb, float3(1.0, 0.28, 0.15), 0.78);
+        rgb = mix(rgb, float3(1.0, 0.28, 0.15), 0.80);
       }
     }
   }
@@ -108,4 +107,33 @@ export function getMasterCameraEffect(): SkRuntimeEffect {
     cachedEffect = effect;
   }
   return cachedEffect;
+}
+
+/**
+ * Serializes an N x N x N 3D LUT into a plain RGBA byte array (width = N*N, height = N)
+ * so it can cross safely into VisionCamera's Worklet runtime via `createSynchronizable`.
+ */
+export function lutPresetToRgbaArray(preset: Pick<LutPreset, 'size' | 'data'>): number[] {
+  const n = preset.size;
+  const width = n * n;
+  const height = n;
+  const out = new Array<number>(width * height * 4);
+  for (let b = 0; b < n; b++) {
+    for (let g = 0; g < n; g++) {
+      for (let r = 0; r < n; r++) {
+        const srcIdx = ((b * n + g) * n + r) * 3;
+        const x = b * n + r;
+        const y = g;
+        const dstIdx = (y * width + x) * 4;
+        const rv = preset.data[srcIdx];
+        const gv = preset.data[srcIdx + 1];
+        const bv = preset.data[srcIdx + 2];
+        out[dstIdx] = Math.round((rv < 0 ? 0 : rv > 1 ? 1 : rv) * 255);
+        out[dstIdx + 1] = Math.round((gv < 0 ? 0 : gv > 1 ? 1 : gv) * 255);
+        out[dstIdx + 2] = Math.round((bv < 0 ? 0 : bv > 1 ? 1 : bv) * 255);
+        out[dstIdx + 3] = 255;
+      }
+    }
+  }
+  return out;
 }

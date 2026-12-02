@@ -36,7 +36,7 @@ export function ShutterButton({
       disabled={isCapturing}
       onPressIn={() => {
         depth.value = withSpring(1, { damping: 18, stiffness: 500 });
-        haptics.shutterPress();
+        haptics.shutterDown();
       }}
       onPressOut={() => {
         depth.value = withSpring(0, { damping: 14, stiffness: 320 });

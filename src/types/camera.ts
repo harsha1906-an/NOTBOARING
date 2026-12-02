@@ -27,6 +27,12 @@ export interface CameraSkin {
   textMuted: string;
   ledColor: string;
   isMetallic?: boolean;
+  wheelHorizontal: string;
+  wheelHorizontalDark: string;
+  wheelVertical: string;
+  wheelVerticalDark: string;
+  pocketDark: string;
+  pocketHighlight: string;
 }
 
 export interface LutPreset {

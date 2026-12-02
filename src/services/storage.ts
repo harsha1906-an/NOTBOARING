@@ -17,7 +17,7 @@ const KEYS = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  skinId: 'classic-orange',
+  skinId: 'classic-coral',
   activeLutId: 'superraw-natural',
   lutIntensity: 1.0,
   captureFormat: 'raw_plus_graded',
@@ -39,7 +39,7 @@ export const DEFAULT_ACHIEVEMENTS: AchievementProgress = {
   rawShots: 0,
   monoShots: 0,
   importedLuts: 0,
-  skinsTried: ['classic-orange'],
+  skinsTried: ['classic-coral'],
 };
 
 function getLutsDir(): Directory {
