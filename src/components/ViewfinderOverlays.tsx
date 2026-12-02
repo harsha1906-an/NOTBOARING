@@ -1,8 +1,10 @@
 import { Canvas, RoundedRect } from '@shopify/react-native-skia';
-import React from 'react';
+import React, { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, {
   useAnimatedStyle,
+  useSharedValue,
+  withDelay,
   withSequence,
   withSpring,
   withTiming,
@@ -121,6 +123,95 @@ export function FocusReticle({ point, accentColor }: FocusReticleProps) {
   );
 }
 
+export function ShutterCurtainOverlay({ triggerKey }: { triggerKey: number }) {
+  const blackout = useSharedValue(0);
+  const bloom = useSharedValue(0);
+
+  useEffect(() => {
+    if (triggerKey <= 0) return;
+    blackout.set(
+      withSequence(
+        withTiming(0.92, { duration: 28 }),
+        withTiming(0, { duration: 68 }),
+      ),
+    );
+    bloom.set(
+      withDelay(
+        34,
+        withSequence(
+          withTiming(0.32, { duration: 22 }),
+          withTiming(0, { duration: 110 }),
+        ),
+      ),
+    );
+  }, [blackout, bloom, triggerKey]);
+
+  const blackStyle = useAnimatedStyle(() => ({
+    opacity: blackout.get(),
+  }));
+  const bloomStyle = useAnimatedStyle(() => ({
+    opacity: bloom.get(),
+  }));
+
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <Animated.View style={[styles.curtainBlack, blackStyle]} />
+      <Animated.View style={[styles.curtainBloom, bloomStyle]} />
+    </View>
+  );
+}
+
+/**
+ * Illuminated precision caliper scale bar shown along the manual dock / HUD while adjusting controls.
+ */
+export function VernierScaleHud({
+  normValue,
+  accentColor,
+}: {
+  normValue: number;
+  accentColor: string;
+}) {
+  const clamped = Math.max(0, Math.min(1, normValue));
+  const needleX = useSharedValue(clamped);
+
+  useEffect(() => {
+    needleX.set(withSpring(clamped, { damping: 18, stiffness: 360 }));
+  }, [clamped, needleX]);
+
+  const needleStyle = useAnimatedStyle(() => ({
+    left: `${needleX.get() * 100}%`,
+  }));
+
+  return (
+    <View pointerEvents="none" style={styles.vernierWrap}>
+      <View style={styles.vernierTrack}>
+        {Array.from({ length: 21 }).map((_, idx) => {
+          const isMajor = idx % 5 === 0;
+          return (
+            <View
+              key={idx}
+              style={[
+                styles.vernierTick,
+                {
+                  height: isMajor ? 10 : 5,
+                  opacity: isMajor ? 0.72 : 0.34,
+                },
+              ]}
+            />
+          );
+        })}
+        <Animated.View
+          style={[
+            styles.vernierNeedle,
+            { backgroundColor: accentColor },
+            needleStyle,
+          ]}
+        />
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   line: {
     backgroundColor: 'rgba(255,255,255,0.38)',
@@ -202,5 +293,36 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
+  },
+  curtainBlack: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: '#050608',
+  },
+  curtainBloom: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: '#FFF7ED',
+  },
+  vernierWrap: {
+    paddingHorizontal: 6,
+    paddingTop: 2,
+  },
+  vernierTrack: {
+    height: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    position: 'relative',
+  },
+  vernierTick: {
+    width: 1.5,
+    borderRadius: 1,
+    backgroundColor: '#FFFFFF',
+  },
+  vernierNeedle: {
+    position: 'absolute',
+    width: 3,
+    height: 14,
+    borderRadius: 1.5,
+    marginLeft: -1.5,
   },
 });

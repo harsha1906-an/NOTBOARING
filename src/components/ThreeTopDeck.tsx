@@ -44,6 +44,7 @@ interface TopDeckEngine {
     angle: number;
     velocity: number;
     dragging: boolean;
+    needsSettle: boolean;
     lastDetentIdx: number;
     lastPanX: number;
     slidersPress: number;
@@ -123,6 +124,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
           angle: props.lutIndex * STEP_RAD,
           velocity: 0,
           dragging: false,
+          needsSettle: false,
           lastDetentIdx: Math.round(props.lutIndex),
           lastPanX: 0,
           slidersPress: 0,
@@ -378,14 +380,19 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
             const diff = targetAngle - sim.angle;
             sim.velocity += diff * 0.15;
             sim.velocity *= 0.78;
+            if (sim.needsSettle && Math.abs(diff) < 0.004 && Math.abs(sim.velocity) < 0.004) {
+              sim.needsSettle = false;
+              haptics.lightImpact();
+            }
           }
         }
 
         const currentDetent = Math.round(sim.angle / STEP_RAD);
         if (currentDetent !== sim.lastDetentIdx) {
           sim.lastDetentIdx = currentDetent;
+          sim.needsSettle = true;
           haptics.lutDialTick(sim.velocity);
-          soundEngine.playDialTick();
+          soundEngine.playLutTick(sim.velocity);
           if (p.lutCount > 0) {
             const wrapped = ((currentDetent % p.lutCount) + p.lutCount) % p.lutCount;
             if (wrapped !== p.lutIndex) {
@@ -398,14 +405,19 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
 
         sim.slidersPress *= 0.82;
         btnSliders.position.z += (0.14 - sim.slidersPress * 0.12 - btnSliders.position.z) * 0.32;
+        btnSliders.scale.set(1 + sim.slidersPress * 0.04, 1 + sim.slidersPress * 0.04, 1 - sim.slidersPress * 0.12);
 
         sim.autoPress *= 0.82;
         const autoRestZ = p.isManual ? 0.08 : 0.14;
         btnAuto.position.z += (autoRestZ - sim.autoPress * 0.12 - btnAuto.position.z) * 0.32;
+        btnAuto.scale.set(1 + sim.autoPress * 0.04, 1 + sim.autoPress * 0.04, 1 - sim.autoPress * 0.12);
 
         const targetSlideY = p.isRawSlideTop ? 0.56 : -0.56;
-        sim.slideY += (targetSlideY - sim.slideY) * 0.25;
+        const slideDelta = targetSlideY - sim.slideY;
+        sim.slideY += slideDelta * 0.26;
         slidePuck.position.y = sim.slideY;
+        const stretch = Math.min(0.12, Math.abs(slideDelta) * 0.14);
+        slidePuck.scale.set(1 - stretch * 0.45, 1 + stretch, 1);
 
         const lv = lightVecSV.get();
         const tx = 2.2 - lv.x * 2.4;

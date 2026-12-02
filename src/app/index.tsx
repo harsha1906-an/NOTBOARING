@@ -45,6 +45,8 @@ import {
   CompositionGrid,
   FocusReticle,
   LiveHistogram,
+  ShutterCurtainOverlay,
+  VernierScaleHud,
 } from '@/components/ViewfinderOverlays';
 import { useCameraStore } from '@/context/CameraStoreContext';
 import { haptics } from '@/services/haptics';
@@ -139,6 +141,7 @@ export default function CameraScreen() {
   const [hudToast, setHudToast] = useState<string | null>(null);
   const [lutDrawerOpen, setLutDrawerOpen] = useState(false);
   const [sessionTick, setSessionTick] = useState(0);
+  const [shutterBlinkKey, setShutterBlinkKey] = useState(0);
 
   const [manual, setManual] = useState<ManualControlsState>({
     isManual: false,
@@ -595,6 +598,7 @@ export default function CameraScreen() {
   const executeCapture = useCallback(async () => {
     if (isCapturing || !activeLutStrip) return;
     setIsCapturing(true);
+    setShutterBlinkKey((k) => k + 1);
     haptics.shutterActuate();
     soundEngine.playShutter();
     try {
@@ -613,6 +617,7 @@ export default function CameraScreen() {
       });
       await addCapturedPhoto(record);
       haptics.shutterSaved();
+      soundEngine.playFilmAdvance();
       showToast(record.rawDngUri ? 'SAVED RAW + LUT' : `SAVED ${activeLut.name.toUpperCase()}`);
       if (settings.polaroidReview) {
         setPolaroidItem(record);
@@ -844,14 +849,20 @@ export default function CameraScreen() {
       const clamped = Math.max(blueConfig.min, Math.min(blueConfig.max, target));
       if (clamped === blueConfig.value) {
         haptics.boundaryBump();
+        soundEngine.playBoundaryThud();
         return;
       }
       haptics.vernierDialTick();
-      soundEngine.playDialTick();
+      soundEngine.playVernierTick();
       blueConfig.onChange(Number(clamped.toFixed(3)));
     },
     [blueConfig],
   );
+
+  const blueNorm = useMemo(() => {
+    const span = blueConfig.max - blueConfig.min;
+    return span > 0 ? (blueConfig.value - blueConfig.min) / span : 0.5;
+  }, [blueConfig.max, blueConfig.min, blueConfig.value]);
 
   const selectManualPill = useCallback((mode: BlueWheelMode) => {
     haptics.lightImpact();
@@ -983,6 +994,7 @@ export default function CameraScreen() {
 
               <CompositionGrid mode={settings.gridMode} />
               <FocusReticle point={focusPoint} accentColor={skin.wheelHorizontal} />
+              <ShutterCurtainOverlay triggerKey={shutterBlinkKey} />
 
               {/* Interactive Top LUT Pill + Expandable Cinema/Polaroid Film Strip */}
               <View style={styles.topHudOverlay}>
@@ -1022,7 +1034,7 @@ export default function CameraScreen() {
                           key={lut.id}
                           onPress={() => {
                             haptics.lutDialTick(0);
-                            soundEngine.playDialTick();
+                            soundEngine.playLutTick(0.18);
                             updateSettings({ activeLutId: lut.id });
                             showToast(`${lut.name.toUpperCase()} • ${Math.round(settings.lutIntensity * 100)}%`);
                           }}
@@ -1109,6 +1121,8 @@ export default function CameraScreen() {
                       <Text style={styles.autoResetText}>AUTO</Text>
                     </Pressable>
                   </View>
+
+                  <VernierScaleHud normValue={blueNorm} accentColor={skin.wheelHorizontal} />
 
                   <ScrollView
                     horizontal

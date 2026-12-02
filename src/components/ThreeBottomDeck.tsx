@@ -62,6 +62,7 @@ interface BottomDeckEngine {
     wheelAngle: number;
     wheelVelocity: number;
     draggingWheel: boolean;
+    needsSettle: boolean;
     lastWheelDetent: number;
     drumAngle: number;
     drumTargetAngle: number;
@@ -145,6 +146,7 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
           wheelAngle: 0,
           wheelVelocity: 0,
           draggingWheel: false,
+          needsSettle: false,
           lastWheelDetent: 0,
           drumAngle: initAngle,
           drumTargetAngle: initAngle,
@@ -429,6 +431,10 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
             const diff = targetAngle - sim.wheelAngle;
             sim.wheelVelocity += diff * 0.15;
             sim.wheelVelocity *= 0.78;
+            if (sim.needsSettle && Math.abs(diff) < 0.004 && Math.abs(sim.wheelVelocity) < 0.004) {
+              sim.needsSettle = false;
+              haptics.lightImpact();
+            }
           }
         }
 
@@ -436,14 +442,16 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         if (currentDetent !== sim.lastWheelDetent) {
           const stepDiff = currentDetent - sim.lastWheelDetent;
           sim.lastWheelDetent = currentDetent;
+          sim.needsSettle = true;
           const rawNext = p.blueValue - stepDiff * p.blueStep;
           const clamped = Math.max(p.blueMin, Math.min(p.blueMax, rawNext));
           const snapped = Math.round(clamped / p.blueStep) * p.blueStep;
           if (rawNext <= p.blueMin - p.blueStep * 0.25 || rawNext >= p.blueMax + p.blueStep * 0.25) {
             haptics.boundaryBump();
+            soundEngine.playBoundaryThud();
           } else {
             haptics.vernierDialTick();
-            soundEngine.playDialTick();
+            soundEngine.playVernierTick();
           }
           p.onBlueChange(Number(snapped.toFixed(3)));
         }
@@ -456,6 +464,11 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         const captureDrop = p.isCapturing ? 0.1 : 0;
         btnShutter.position.z +=
           (0.14 - captureDrop - sim.shutterPress * 0.14 - btnShutter.position.z) * 0.34;
+        btnShutter.scale.set(
+          1 + sim.shutterPress * 0.035,
+          1 + sim.shutterPress * 0.035,
+          1 - sim.shutterPress * 0.14,
+        );
 
         const lv = lightVecSV.get();
         const tx = 2.2 - lv.x * 2.4;
@@ -536,12 +549,12 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
           if (engine.sim.drumDragAccum <= -22) {
             engine.sim.drumDragAccum = 0;
             haptics.lensDrumSnap();
-            soundEngine.playDialTick();
+            soundEngine.playDrumNotch();
             engine.props.onNextZoom();
           } else if (engine.sim.drumDragAccum >= 22) {
             engine.sim.drumDragAccum = 0;
             haptics.lensDrumSnap();
-            soundEngine.playDialTick();
+            soundEngine.playDrumNotch();
             engine.props.onPrevZoom();
           }
           return;
@@ -598,7 +611,7 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
           engine.props.onPressShutter();
         } else if (hit === 'drum') {
           haptics.lensDrumSnap();
-          soundEngine.playDialTick();
+          soundEngine.playDrumNotch();
           engine.props.onNextZoom();
         } else if (hit === 'gallery') {
           haptics.buttonPressRelease();
