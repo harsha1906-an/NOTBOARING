@@ -47,35 +47,25 @@ export function createExpoThreeRenderer(
   const renderer = new THREE.WebGLRenderer({
     canvas: mockCanvas,
     context: gl as unknown as WebGLRenderingContext,
-    antialias: true,
+    antialias: false,
     powerPreference: 'default',
   });
   renderer.setPixelRatio(1);
   renderer.setSize(width, height, false);
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.enabled = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(backgroundHex);
 
-  // Studio 4-light rig (replaces float PMREM FBO allocation for rock-solid iOS/Android stability)
-  const hemi = new THREE.HemisphereLight(0xfff5ee, 0x222530, 1.25);
+  // Studio 4-light rig (zero shadow-map FBOs or float PMREMs for rock-solid iOS/Android stability)
+  const hemi = new THREE.HemisphereLight(0xfff5ee, 0x222530, 1.35);
   scene.add(hemi);
 
-  const keyLight = new THREE.DirectionalLight(0xfffaf2, 2.55);
+  const keyLight = new THREE.DirectionalLight(0xfffaf2, 2.45);
   keyLight.position.set(2.2, 3.6, 4.8);
-  keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(512, 512);
-  keyLight.shadow.camera.near = 1;
-  keyLight.shadow.camera.far = 16;
-  keyLight.shadow.camera.left = -4.2;
-  keyLight.shadow.camera.right = 4.2;
-  keyLight.shadow.camera.top = 2.6;
-  keyLight.shadow.camera.bottom = -2.6;
-  keyLight.shadow.bias = -0.0005;
-  keyLight.shadow.normalBias = 0.025;
+  keyLight.castShadow = false;
   scene.add(keyLight);
 
   const topSoftbox = new THREE.DirectionalLight(0xffffff, 0.85);
@@ -178,20 +168,17 @@ export function build3DCapCylinder(
   }
   pts.push(new THREE.Vector2(0, halfH));
 
-  const bodyGeo = new THREE.LatheGeometry(pts, 64);
+  const bodyGeo = new THREE.LatheGeometry(pts, 36);
   bodyGeo.computeVertexNormals();
   const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
   bodyMesh.rotation.x = Math.PI / 2;
-  bodyMesh.castShadow = true;
-  bodyMesh.receiveShadow = true;
   group.add(bodyMesh);
 
   let capMesh: THREE.Mesh | null = null;
   if (topMat && topMat !== bodyMat) {
-    const capGeo = new THREE.CircleGeometry(radius - bevelR * 1.04, 48);
+    const capGeo = new THREE.CircleGeometry(radius - bevelR * 1.04, 32);
     capMesh = new THREE.Mesh(capGeo, topMat);
     capMesh.position.z = halfH + 0.002;
-    capMesh.receiveShadow = true;
     group.add(capMesh);
   }
 

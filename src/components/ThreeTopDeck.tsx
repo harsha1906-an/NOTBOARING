@@ -1,9 +1,12 @@
 import { type ExpoWebGLRenderingContext, GLView } from 'expo-gl';
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { AppState, Platform, StyleSheet, View } from 'react-native';
+import { AppState, StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import * as THREE from 'three';
-import { getChassisLightSnapshot } from '@/components/DynamicLightingChassis';
+import {
+  getChassisLightSnapshot,
+  subscribeChassisLight,
+} from '@/components/DynamicLightingChassis';
 import { haptics } from '@/services/haptics';
 import { soundEngine } from '@/services/soundEngine';
 import type { CameraSkin } from '@/types/camera';
@@ -41,6 +44,7 @@ interface TopDeckEngine {
   layoutSize: { width: number; height: number };
   mounted: boolean;
   rafId: number | null;
+  dirtyFrames: number;
   sim: {
     angle: number;
     velocity: number;
@@ -60,12 +64,12 @@ interface TopDeckEngine {
     renderer: THREE.WebGLRenderer;
     keyLight: THREE.DirectionalLight;
     fitCameraToPlate: (c: THREE.PerspectiveCamera, w: number, h: number) => void;
-    chassisMat: THREE.MeshPhysicalMaterial;
-    pocketMat: THREE.MeshPhysicalMaterial;
-    wheelMat: THREE.MeshPhysicalMaterial;
-    redBodyMat: THREE.MeshPhysicalMaterial;
-    slidersTopMat: THREE.MeshPhysicalMaterial;
-    autoTopMat: THREE.MeshPhysicalMaterial;
+    chassisMat: THREE.MeshStandardMaterial;
+    pocketMat: THREE.MeshStandardMaterial;
+    wheelMat: THREE.MeshStandardMaterial;
+    redBodyMat: THREE.MeshStandardMaterial;
+    slidersTopMat: THREE.MeshStandardMaterial;
+    autoTopMat: THREE.MeshStandardMaterial;
     slidersTex: THREE.DataTexture;
     autoATex: THREE.DataTexture;
     autoMTex: THREE.DataTexture;
@@ -126,6 +130,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         layoutSize,
         mounted: true,
         rafId: null,
+        dirtyFrames: 3,
         sim: {
           angle: clampedIdx * STEP_RAD,
           velocity: 0,
@@ -167,10 +172,22 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
 
   useEffect(() => {
     const engine = topEngines.get(deckId);
-    if (props.isActive && engine?.glRefs && engine.rafId == null) {
-      engine.glRefs.scheduleLoop();
+    if (!engine) return;
+    engine.dirtyFrames = Math.max(engine.dirtyFrames, 3);
+    if (props.isActive) {
+      engine.glRefs?.scheduleLoop();
     }
-  }, [deckId, props.isActive]);
+  }, [deckId, props.isActive, props.isRawSlideTop, props.isManual, props.lutIndex, props.skin]);
+
+  useEffect(() => {
+    return subscribeChassisLight(() => {
+      const engine = topEngines.get(deckId);
+      if (engine?.props.isActive && engine.glRefs) {
+        engine.dirtyFrames = Math.max(engine.dirtyFrames, 2);
+        engine.glRefs.scheduleLoop();
+      }
+    });
+  }, [deckId]);
 
   useEffect(() => {
     return () => {
@@ -253,16 +270,15 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
 
       const microGrainTex = createMicroGrainDataTexture();
 
-      const chassisMat = new THREE.MeshPhysicalMaterial({
+      const chassisMat = new THREE.MeshStandardMaterial({
         color: cur.skin.bodyBg,
-        roughness: cur.skin.isMetallic ? 0.34 : 0.6,
-        metalness: cur.skin.isMetallic ? 0.42 : 0.05,
+        roughness: cur.skin.isMetallic ? 0.32 : 0.56,
+        metalness: cur.skin.isMetallic ? 0.45 : 0.06,
         bumpMap: microGrainTex,
         bumpScale: 0.008,
-        clearcoat: cur.skin.isMetallic ? 0.3 : 0.08,
       });
 
-      const pocketMat = new THREE.MeshPhysicalMaterial({
+      const pocketMat = new THREE.MeshStandardMaterial({
         color: cur.skin.pocketDark,
         roughness: 0.72,
         metalness: 0.04,
@@ -270,38 +286,32 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         bumpScale: 0.01,
       });
 
-      const redBodyMat = new THREE.MeshPhysicalMaterial({
+      const redBodyMat = new THREE.MeshStandardMaterial({
         color: cur.skin.accent,
-        roughness: 0.34,
-        metalness: 0.08,
-        clearcoat: 0.45,
-        clearcoatRoughness: 0.25,
+        roughness: 0.28,
+        metalness: 0.1,
       });
 
       const slidersTex = createCircleCapTexture('sliders', cur.skin.accent);
       const autoATex = createCircleCapTexture('A', cur.skin.accent);
       const autoMTex = createCircleCapTexture('M', cur.skin.accent);
 
-      const slidersTopMat = new THREE.MeshPhysicalMaterial({
+      const slidersTopMat = new THREE.MeshStandardMaterial({
         map: slidersTex,
-        roughness: 0.34,
-        metalness: 0.08,
-        clearcoat: 0.45,
+        roughness: 0.28,
+        metalness: 0.1,
       });
 
-      const autoTopMat = new THREE.MeshPhysicalMaterial({
+      const autoTopMat = new THREE.MeshStandardMaterial({
         map: cur.isManual ? autoMTex : autoATex,
-        roughness: 0.34,
-        metalness: 0.08,
-        clearcoat: 0.45,
+        roughness: 0.28,
+        metalness: 0.1,
       });
 
-      const wheelMat = new THREE.MeshPhysicalMaterial({
+      const wheelMat = new THREE.MeshStandardMaterial({
         color: cur.skin.wheelHorizontal,
-        metalness: 0.14,
-        roughness: 0.32,
-        clearcoat: 0.48,
-        clearcoatRoughness: 0.22,
+        metalness: 0.18,
+        roughness: 0.28,
       });
 
       const chassisGroup = new THREE.Group();
@@ -315,31 +325,26 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
 
       const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
         depth: 0.56,
-        curveSegments: 48,
+        curveSegments: 24,
         bevelEnabled: true,
         bevelThickness: 0.09,
         bevelSize: 0.07,
-        bevelSegments: 14,
+        bevelSegments: 6,
       });
       plateGeo.translate(0, 0, -0.35);
       const plateMesh = new THREE.Mesh(plateGeo, chassisMat);
-      plateMesh.castShadow = true;
-      plateMesh.receiveShadow = true;
       chassisGroup.add(plateMesh);
 
       const centerFloor = new THREE.Mesh(new THREE.BoxGeometry(3.35, 2.05, 0.2), pocketMat);
       centerFloor.position.set(0, 0, -0.78);
-      centerFloor.receiveShadow = true;
       chassisGroup.add(centerFloor);
 
       const leftFloor = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.55, 0.16), pocketMat);
       leftFloor.position.set(-2.42, 0, -0.18);
-      leftFloor.receiveShadow = true;
       chassisGroup.add(leftFloor);
 
       const rightFloor = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.55, 0.16), pocketMat);
       rightFloor.position.set(2.42, 0, -0.18);
-      rightFloor.receiveShadow = true;
       chassisGroup.add(rightFloor);
 
       const { group: btnSliders } = build3DCapCylinder(0.45, 0.34, redBodyMat, slidersTopMat, 0.075);
@@ -365,7 +370,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
       slideHit.userData = { control: 'slide' };
       chassisGroup.add(slideHit);
 
-      const pipGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.06, 20);
+      const pipGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.06, 16);
       pipGeo.rotateX(Math.PI / 2);
       const pipMesh = new THREE.Mesh(
         pipGeo,
@@ -382,8 +387,6 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
       const gearGeo = buildCrispGearGeometry(1.18, 1.44, TEETH, 0.054);
       const wheelMesh = new THREE.Mesh(gearGeo, wheelMat);
       wheelMesh.rotation.set(Math.PI / 2, 0, 0);
-      wheelMesh.castShadow = true;
-      wheelMesh.receiveShadow = true;
       wheelHolder.add(wheelMesh);
 
       const renderLoop = () => {
@@ -391,7 +394,6 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         if (!curEngine || !curEngine.mounted || !curEngine.glRefs) return;
         curEngine.rafId = null;
         if (!curEngine.props.isActive || AppState.currentState !== 'active') return;
-        curEngine.rafId = requestAnimationFrame(renderLoop);
 
         const sim = curEngine.sim;
         const p = curEngine.props;
@@ -471,14 +473,31 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         const lv = getChassisLightSnapshot();
         const tx = 2.2 - lv.x * 2.4;
         const ty = 2.4 + lv.y * 2.0;
-        keyLight.position.x += (tx - keyLight.position.x) * 0.12;
-        keyLight.position.y += (ty - keyLight.position.y) * 0.12;
+        const lightDx = tx - keyLight.position.x;
+        const lightDy = ty - keyLight.position.y;
+        keyLight.position.x += lightDx * 0.14;
+        keyLight.position.y += lightDy * 0.14;
 
         try {
           renderer.render(scene, camera);
           gl.endFrameEXP();
         } catch {
           // ignore transient GL teardown frame
+        }
+
+        curEngine.dirtyFrames = Math.max(0, curEngine.dirtyFrames - 1);
+        const stillAnimating =
+          sim.dragging ||
+          Math.abs(sim.velocity) > 0.0008 ||
+          sim.needsSettle ||
+          sim.slidersPress > 0.004 ||
+          sim.autoPress > 0.004 ||
+          Math.abs(slideDelta) > 0.002 ||
+          Math.abs(lightDx) > 0.004 ||
+          Math.abs(lightDy) > 0.004 ||
+          curEngine.dirtyFrames > 0;
+        if (stillAnimating && curEngine.mounted) {
+          curEngine.rafId = requestAnimationFrame(renderLoop);
         }
       };
 
@@ -525,6 +544,9 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
       .onBegin((e) => {
         const engine = topEngines.get(deckId);
         if (!engine) return;
+        soundEngine.warmUp();
+        engine.dirtyFrames = Math.max(engine.dirtyFrames, 3);
+        engine.glRefs?.scheduleLoop();
         engine.sim.lastPanX = e.x;
         const hit = hitTestTopDeck(engine, e.x, e.y);
         if (hit === 'slide') {
@@ -554,6 +576,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
           return;
         }
         if (!engine.sim.dragging) return;
+        engine.glRefs?.scheduleLoop();
         const dx = e.x - engine.sim.lastPanX;
         engine.sim.lastPanX = e.x;
         const maxAngle = Math.max(0, engine.props.lutCount - 1) * STEP_RAD;
@@ -577,6 +600,8 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
       .onEnd((e) => {
         const engine = topEngines.get(deckId);
         if (!engine) return;
+        engine.dirtyFrames = Math.max(engine.dirtyFrames, 3);
+        engine.glRefs?.scheduleLoop();
         if (engine.sim.dragging) {
           engine.sim.dragging = false;
           const flick = Math.max(-MAX_VEL_RAD, Math.min(MAX_VEL_RAD, e.velocityX * 0.00016));
@@ -600,6 +625,9 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
       .onEnd((e) => {
         const engine = topEngines.get(deckId);
         if (!engine) return;
+        soundEngine.warmUp();
+        engine.dirtyFrames = Math.max(engine.dirtyFrames, 3);
+        engine.glRefs?.scheduleLoop();
         const hit = hitTestTopDeck(engine, e.x, e.y);
         if (hit === 'sliders') {
           engine.sim.slidersPress = 1;
@@ -635,7 +663,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
       >
         <GLView
           style={styles.glView}
-          msaaSamples={Platform.OS === 'ios' ? 2 : 0}
+          msaaSamples={0}
           onContextCreate={onContextCreate}
         />
       </View>

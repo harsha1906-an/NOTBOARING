@@ -1,10 +1,13 @@
 import { Image } from 'expo-image';
 import { type ExpoWebGLRenderingContext, GLView } from 'expo-gl';
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { AppState, Platform, StyleSheet, Text, View } from 'react-native';
+import { AppState, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import * as THREE from 'three';
-import { getChassisLightSnapshot } from '@/components/DynamicLightingChassis';
+import {
+  getChassisLightSnapshot,
+  subscribeChassisLight,
+} from '@/components/DynamicLightingChassis';
 import { haptics } from '@/services/haptics';
 import { soundEngine } from '@/services/soundEngine';
 import type { CameraSkin } from '@/types/camera';
@@ -70,6 +73,7 @@ interface BottomDeckEngine {
   layoutSize: { width: number; height: number };
   mounted: boolean;
   rafId: number | null;
+  dirtyFrames: number;
   sim: {
     wheelAngle: number;
     wheelVelocity: number;
@@ -91,12 +95,12 @@ interface BottomDeckEngine {
     renderer: THREE.WebGLRenderer;
     keyLight: THREE.DirectionalLight;
     fitCameraToPlate: (c: THREE.PerspectiveCamera, w: number, h: number) => void;
-    chassisMat: THREE.MeshPhysicalMaterial;
-    pocketMat: THREE.MeshPhysicalMaterial;
-    wheelMat: THREE.MeshPhysicalMaterial;
-    shutterBodyMat: THREE.MeshPhysicalMaterial;
-    shutterTopMat: THREE.MeshPhysicalMaterial;
-    drumMat: THREE.MeshPhysicalMaterial;
+    chassisMat: THREE.MeshStandardMaterial;
+    pocketMat: THREE.MeshStandardMaterial;
+    wheelMat: THREE.MeshStandardMaterial;
+    shutterBodyMat: THREE.MeshStandardMaterial;
+    shutterTopMat: THREE.MeshStandardMaterial;
+    drumMat: THREE.MeshStandardMaterial;
     shutterTex: THREE.DataTexture;
     drumTex: THREE.DataTexture;
     btnShutter: THREE.Group;
@@ -161,6 +165,7 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         layoutSize,
         mounted: true,
         rafId: null,
+        dirtyFrames: 3,
         sim: {
           wheelAngle: -initStep * WHEEL_STEP_RAD,
           wheelVelocity: 0,
@@ -245,10 +250,30 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
 
   useEffect(() => {
     const engine = bottomEngines.get(deckId);
-    if (props.isActive && engine?.glRefs && engine.rafId == null) {
-      engine.glRefs.scheduleLoop();
+    if (!engine) return;
+    engine.dirtyFrames = Math.max(engine.dirtyFrames, 3);
+    if (props.isActive) {
+      engine.glRefs?.scheduleLoop();
     }
-  }, [deckId, props.isActive]);
+  }, [
+    deckId,
+    props.isActive,
+    props.skin,
+    props.zoomLabel,
+    props.isCapturing,
+    props.blueKey,
+    props.blueValue,
+  ]);
+
+  useEffect(() => {
+    return subscribeChassisLight(() => {
+      const engine = bottomEngines.get(deckId);
+      if (engine?.props.isActive && engine.glRefs) {
+        engine.dirtyFrames = Math.max(engine.dirtyFrames, 2);
+        engine.glRefs.scheduleLoop();
+      }
+    });
+  }, [deckId]);
 
   useEffect(() => {
     return () => {
@@ -320,16 +345,15 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
 
       const microGrainTex = createMicroGrainDataTexture();
 
-      const chassisMat = new THREE.MeshPhysicalMaterial({
+      const chassisMat = new THREE.MeshStandardMaterial({
         color: cur.skin.bodyBg,
-        roughness: cur.skin.isMetallic ? 0.34 : 0.6,
-        metalness: cur.skin.isMetallic ? 0.42 : 0.05,
+        roughness: cur.skin.isMetallic ? 0.32 : 0.56,
+        metalness: cur.skin.isMetallic ? 0.45 : 0.06,
         bumpMap: microGrainTex,
         bumpScale: 0.008,
-        clearcoat: cur.skin.isMetallic ? 0.3 : 0.08,
       });
 
-      const pocketMat = new THREE.MeshPhysicalMaterial({
+      const pocketMat = new THREE.MeshStandardMaterial({
         color: cur.skin.pocketDark,
         roughness: 0.72,
         metalness: 0.04,
@@ -337,36 +361,30 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         bumpScale: 0.01,
       });
 
-      const shutterBodyMat = new THREE.MeshPhysicalMaterial({
+      const shutterBodyMat = new THREE.MeshStandardMaterial({
         color: cur.skin.shutterCore,
-        roughness: 0.28,
-        metalness: 0.12,
-        clearcoat: 0.58,
-        clearcoatRoughness: 0.2,
+        roughness: 0.26,
+        metalness: 0.14,
       });
 
       const shutterTex = createCircleCapTexture('plus', cur.skin.shutterCore);
-      const shutterTopMat = new THREE.MeshPhysicalMaterial({
+      const shutterTopMat = new THREE.MeshStandardMaterial({
         map: shutterTex,
-        roughness: 0.28,
-        metalness: 0.12,
-        clearcoat: 0.58,
+        roughness: 0.26,
+        metalness: 0.14,
       });
 
       const drumTex = createDrumLabelTexture(cur.skin.accent);
-      const drumMat = new THREE.MeshPhysicalMaterial({
+      const drumMat = new THREE.MeshStandardMaterial({
         map: drumTex,
         roughness: 0.26,
-        metalness: 0.12,
-        clearcoat: 0.68,
+        metalness: 0.14,
       });
 
-      const wheelMat = new THREE.MeshPhysicalMaterial({
+      const wheelMat = new THREE.MeshStandardMaterial({
         color: cur.skin.wheelVertical,
-        metalness: 0.16,
-        roughness: 0.3,
-        clearcoat: 0.55,
-        clearcoatRoughness: 0.2,
+        metalness: 0.18,
+        roughness: 0.28,
       });
 
       const chassisGroup = new THREE.Group();
@@ -380,21 +398,18 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
 
       const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
         depth: 0.58,
-        curveSegments: 48,
+        curveSegments: 24,
         bevelEnabled: true,
         bevelThickness: 0.09,
         bevelSize: 0.07,
-        bevelSegments: 14,
+        bevelSegments: 6,
       });
       plateGeo.translate(0, 0, -0.36);
       const plateMesh = new THREE.Mesh(plateGeo, chassisMat);
-      plateMesh.castShadow = true;
-      plateMesh.receiveShadow = true;
       chassisGroup.add(plateMesh);
 
       const drumFloor = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.2, 0.18), pocketMat);
       drumFloor.position.set(-2.42, 0.72, -0.58);
-      drumFloor.receiveShadow = true;
       chassisGroup.add(drumFloor);
 
       const galleryFloorMat = new THREE.MeshStandardMaterial({
@@ -402,27 +417,24 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         roughness: 0.85,
         metalness: 0.05,
       });
-      const galleryFloor = new THREE.Mesh(new THREE.CircleGeometry(0.62, 48), galleryFloorMat);
+      const galleryFloor = new THREE.Mesh(new THREE.CircleGeometry(0.62, 32), galleryFloorMat);
       galleryFloor.position.set(-2.42, -0.7, -0.2);
-      galleryFloor.receiveShadow = true;
       chassisGroup.add(galleryFloor);
 
       const galleryHit = new THREE.Mesh(
-        new THREE.CircleGeometry(0.65, 24),
+        new THREE.CircleGeometry(0.65, 20),
         new THREE.MeshBasicMaterial({ visible: false }),
       );
       galleryHit.position.set(-2.42, -0.7, 0.32);
       galleryHit.userData = { control: 'gallery' };
       chassisGroup.add(galleryHit);
 
-      const shutterFloor = new THREE.Mesh(new THREE.CircleGeometry(1.28, 48), pocketMat);
+      const shutterFloor = new THREE.Mesh(new THREE.CircleGeometry(1.28, 36), pocketMat);
       shutterFloor.position.set(0, 0, -0.22);
-      shutterFloor.receiveShadow = true;
       chassisGroup.add(shutterFloor);
 
       const rightFloor = new THREE.Mesh(new THREE.BoxGeometry(1.65, 2.8, 0.2), pocketMat);
       rightFloor.position.set(2.42, 0, -0.8);
-      rightFloor.receiveShadow = true;
       chassisGroup.add(rightFloor);
 
       const { group: btnShutter } = build3DCapCylinder(1.06, 0.42, shutterBodyMat, shutterTopMat, 0.11);
@@ -435,11 +447,9 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
       drumHolder.userData = { control: 'drum' };
       scene.add(drumHolder);
 
-      const drumGeo = new THREE.CylinderGeometry(0.6, 0.6, 1.08, 64, 8);
+      const drumGeo = new THREE.CylinderGeometry(0.6, 0.6, 1.08, 40, 1);
       const drumMesh = new THREE.Mesh(drumGeo, drumMat);
       drumMesh.rotation.set(0, 0, Math.PI / 2);
-      drumMesh.castShadow = true;
-      drumMesh.receiveShadow = true;
       drumHolder.add(drumMesh);
 
       const wheelHolder = new THREE.Group();
@@ -450,11 +460,9 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
       const gearGeo = buildCrispGearGeometry(1.12, 1.04, TEETH, 0.052);
       const wheelMesh = new THREE.Mesh(gearGeo, wheelMat);
       wheelMesh.rotation.set(0, Math.PI / 2, 0);
-      wheelMesh.castShadow = true;
-      wheelMesh.receiveShadow = true;
       wheelHolder.add(wheelMesh);
 
-      const pipGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.06, 20);
+      const pipGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.06, 16);
       pipGeo.rotateX(Math.PI / 2);
       const pipMesh = new THREE.Mesh(
         pipGeo,
@@ -468,7 +476,6 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         if (!curEngine || !curEngine.mounted || !curEngine.glRefs) return;
         curEngine.rafId = null;
         if (!curEngine.props.isActive || AppState.currentState !== 'active') return;
-        curEngine.rafId = requestAnimationFrame(renderLoop);
 
         const sim = curEngine.sim;
         const p = curEngine.props;
@@ -531,13 +538,15 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         }
         wheelHolder.rotation.x = sim.wheelAngle;
 
-        sim.drumAngle += (sim.drumTargetAngle - sim.drumAngle) * 0.22;
+        const drumDiff = sim.drumTargetAngle - sim.drumAngle;
+        sim.drumAngle += drumDiff * 0.22;
         drumHolder.rotation.x = sim.drumAngle;
 
         sim.shutterPress *= 0.8;
         const captureDrop = p.isCapturing ? 0.1 : 0;
-        btnShutter.position.z +=
-          (0.14 - captureDrop - sim.shutterPress * 0.14 - btnShutter.position.z) * 0.34;
+        const shutterDeltaZ =
+          0.14 - captureDrop - sim.shutterPress * 0.14 - btnShutter.position.z;
+        btnShutter.position.z += shutterDeltaZ * 0.34;
         btnShutter.scale.set(
           1 + sim.shutterPress * 0.035,
           1 + sim.shutterPress * 0.035,
@@ -547,14 +556,33 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         const lv = getChassisLightSnapshot();
         const tx = 2.2 - lv.x * 2.4;
         const ty = 2.4 + lv.y * 2.0;
-        keyLight.position.x += (tx - keyLight.position.x) * 0.12;
-        keyLight.position.y += (ty - keyLight.position.y) * 0.12;
+        const lightDx = tx - keyLight.position.x;
+        const lightDy = ty - keyLight.position.y;
+        keyLight.position.x += lightDx * 0.14;
+        keyLight.position.y += lightDy * 0.14;
 
         try {
           renderer.render(scene, camera);
           gl.endFrameEXP();
         } catch {
           // ignore transient GL teardown frame
+        }
+
+        curEngine.dirtyFrames = Math.max(0, curEngine.dirtyFrames - 1);
+        const stillAnimating =
+          sim.draggingWheel ||
+          sim.draggingDrum ||
+          Math.abs(sim.wheelVelocity) > 0.0008 ||
+          sim.needsSettle ||
+          Math.abs(drumDiff) > 0.002 ||
+          sim.shutterPress > 0.004 ||
+          Math.abs(shutterDeltaZ) > 0.002 ||
+          p.isCapturing ||
+          Math.abs(lightDx) > 0.004 ||
+          Math.abs(lightDy) > 0.004 ||
+          curEngine.dirtyFrames > 0;
+        if (stillAnimating && curEngine.mounted) {
+          curEngine.rafId = requestAnimationFrame(renderLoop);
         }
       };
 
@@ -599,6 +627,9 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
       .onBegin((e) => {
         const engine = bottomEngines.get(deckId);
         if (!engine) return;
+        soundEngine.warmUp();
+        engine.dirtyFrames = Math.max(engine.dirtyFrames, 3);
+        engine.glRefs?.scheduleLoop();
         engine.sim.lastPanY = e.y;
         engine.sim.drumDragAccum = 0;
         engine.sim.atDrumBoundary = false;
@@ -657,6 +688,7 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         }
 
         if (!engine.sim.draggingWheel) return;
+        engine.glRefs?.scheduleLoop();
         const safeStep = Math.max(0.0001, p.blueStep);
         const maxSteps = Math.max(0, Math.round((p.blueMax - p.blueMin) / safeStep));
         const minWheelAngle = -maxSteps * WHEEL_STEP_RAD;
@@ -684,6 +716,8 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
       .onEnd((e) => {
         const engine = bottomEngines.get(deckId);
         if (!engine) return;
+        engine.dirtyFrames = Math.max(engine.dirtyFrames, 3);
+        engine.glRefs?.scheduleLoop();
         if (engine.sim.draggingWheel) {
           engine.sim.draggingWheel = false;
           const flick = Math.max(
@@ -709,6 +743,9 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
       .onStart((e) => {
         const engine = bottomEngines.get(deckId);
         if (!engine) return;
+        soundEngine.warmUp();
+        engine.dirtyFrames = Math.max(engine.dirtyFrames, 3);
+        engine.glRefs?.scheduleLoop();
         const hit = hitTestBottomDeck(engine, e.x, e.y);
         if (hit === 'gallery') {
           haptics.cameraFlip();
@@ -723,6 +760,9 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
       .onEnd((e) => {
         const engine = bottomEngines.get(deckId);
         if (!engine) return;
+        soundEngine.warmUp();
+        engine.dirtyFrames = Math.max(engine.dirtyFrames, 3);
+        engine.glRefs?.scheduleLoop();
         const hit = hitTestBottomDeck(engine, e.x, e.y);
         if (hit === 'shutter') {
           engine.sim.shutterPress = 1;
@@ -761,7 +801,7 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
       >
         <GLView
           style={styles.glView}
-          msaaSamples={Platform.OS === 'ios' ? 2 : 0}
+          msaaSamples={0}
           onContextCreate={onContextCreate}
         />
 

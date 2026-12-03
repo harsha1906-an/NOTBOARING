@@ -1,4 +1,3 @@
-import { Canvas, RoundedRect } from '@shopify/react-native-skia';
 import React, { useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 import Animated, {
@@ -48,32 +47,31 @@ interface LiveHistogramProps {
 }
 
 export function LiveHistogram({ bins, accentColor }: LiveHistogramProps) {
-  const width = 92;
-  const height = 34;
+  const height = 28;
   const count = Math.max(1, bins.length);
-  const gap = 1.5;
-  const barW = (width - gap * (count - 1)) / count;
 
   return (
-    <View style={styles.histBox} pointerEvents="none">
-      <Canvas style={{ width, height }}>
-        {bins.map((val, i) => {
-          const clamped = Math.max(0.06, Math.min(1, val));
-          const barH = clamped * (height - 4);
-          const isHighlightClip = i >= count - 2 && clamped > 0.72;
-          return (
-            <RoundedRect
-              key={i}
-              x={i * (barW + gap)}
-              y={height - barH - 2}
-              width={barW}
-              height={barH}
-              r={1}
-              color={isHighlightClip ? '#FF453A' : i > count * 0.75 ? accentColor : 'rgba(255,255,255,0.82)'}
-            />
-          );
-        })}
-      </Canvas>
+    <View style={[styles.histBox, styles.histRow]} pointerEvents="none">
+      {bins.map((val, i) => {
+        const clamped = Math.max(0.08, Math.min(1, val));
+        const barH = Math.round(clamped * height);
+        const isHighlightClip = i >= count - 2 && clamped > 0.72;
+        return (
+          <View
+            key={i}
+            style={{
+              width: 2.5,
+              height: barH,
+              borderRadius: 1,
+              backgroundColor: isHighlightClip
+                ? '#FF453A'
+                : i > count * 0.75
+                  ? accentColor
+                  : 'rgba(255,255,255,0.82)',
+            }}
+          />
+        );
+      })}
     </View>
   );
 }
@@ -276,9 +274,15 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(8, 9, 12, 0.68)',
     borderRadius: 8,
     paddingHorizontal: 6,
-    paddingVertical: 4,
+    paddingVertical: 5,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.14)',
+  },
+  histRow: {
+    height: 38,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 1.5,
   },
   reticle: {
     position: 'absolute',

@@ -24,29 +24,36 @@ function drawSurfaceToDataTexture(
     return tex;
   }
 
-  const canvas = surface.getCanvas();
-  canvas.save();
-  // Flip Y so Skia top-to-bottom pixels match OpenGL ES DataTexture (flipY = false) bottom-to-top UV space
-  canvas.translate(0, height);
-  canvas.scale(1, -1);
-  draw(canvas);
-  canvas.restore();
+  let snapshot: ReturnType<typeof surface.makeImageSnapshot> | null = null;
+  let data: Uint8Array;
+  try {
+    const canvas = surface.getCanvas();
+    canvas.save();
+    // Flip Y so Skia top-to-bottom pixels match OpenGL ES DataTexture (flipY = false) bottom-to-top UV space
+    canvas.translate(0, height);
+    canvas.scale(1, -1);
+    draw(canvas);
+    canvas.restore();
 
-  surface.flush();
-  const snapshot = surface.makeImageSnapshot();
-  const raw = snapshot.readPixels(0, 0, {
-    width,
-    height,
-    colorType: ColorType.RGBA_8888,
-    alphaType: AlphaType.Unpremul,
-  });
+    surface.flush();
+    snapshot = surface.makeImageSnapshot();
+    const raw = snapshot.readPixels(0, 0, {
+      width,
+      height,
+      colorType: ColorType.RGBA_8888,
+      alphaType: AlphaType.Unpremul,
+    });
 
-  const data =
-    raw instanceof Uint8Array
-      ? raw
-      : raw
-        ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
-        : new Uint8Array(width * height * 4);
+    data =
+      raw instanceof Uint8Array
+        ? new Uint8Array(raw)
+        : raw
+          ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength).slice()
+          : new Uint8Array(width * height * 4);
+  } finally {
+    snapshot?.dispose();
+    surface.dispose();
+  }
 
   const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;

@@ -30,7 +30,7 @@ function makeBank(uris: string[], rewindDelayMs: number): PooledAudioBank {
     try {
       player.shouldCorrectPitch = false;
     } catch {
-      // ignore if unsupported before load
+      // ignore before load
     }
     return {
       player,
@@ -42,8 +42,10 @@ function makeBank(uris: string[], rewindDelayMs: number): PooledAudioBank {
 }
 
 class MechanicalSoundEngine {
-  private initialized = false;
+  private wavReady = false;
+  private playersLoaded = false;
   private initPromise: Promise<void> | null = null;
+  private uris: Record<string, string> = {};
   private enabled = true;
   private shutterBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 95 };
   private dialBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 36 };
@@ -59,17 +61,13 @@ class MechanicalSoundEngine {
     this.enabled = enabled;
   }
 
+  /** Pre-writes crisp WAV files to cache without eagerly allocating AVPlayers on camera boot. */
   async init(): Promise<void> {
-    if (this.initialized) return;
+    if (this.wavReady) return;
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
       try {
-        await setAudioModeAsync({
-          playsInSilentMode: true,
-          interruptionMode: 'mixWithOthers',
-        });
-
         const shutterFile = new File(Paths.cache, 'nb_shutter_v4.wav');
         const dialFile = new File(Paths.cache, 'nb_dial_v4.wav');
         const vernierFile = new File(Paths.cache, 'nb_vernier_v4.wav');
@@ -90,30 +88,68 @@ class MechanicalSoundEngine {
           focusFile.write(generateFocusLockWav()),
         ]);
 
-        // Deterministic state-machine pools: 14 lightweight players total, zero concurrent play/seek races
-        this.shutterBank = makeBank([shutterFile.uri, shutterFile.uri], 95);
-        this.dialBank = makeBank([dialFile.uri, dialFile.uri, dialFile.uri, dialFile.uri], 36);
-        this.vernierBank = makeBank(
-          [vernierFile.uri, vernierFile.uri, vernierFile.uri, vernierFile.uri],
-          26,
-        );
-        this.drumBank = makeBank([drumFile.uri], 72);
-        this.switchBank = makeBank([switchFile.uri], 64);
-        this.boundaryBank = makeBank([boundaryFile.uri], 56);
-        this.advanceBank = makeBank([advanceFile.uri], 160);
-        this.focusBank = makeBank([focusFile.uri], 42);
-
-        this.initialized = true;
+        this.uris = {
+          shutter: shutterFile.uri,
+          dial: dialFile.uri,
+          vernier: vernierFile.uri,
+          drum: drumFile.uri,
+          sw: switchFile.uri,
+          boundary: boundaryFile.uri,
+          advance: advanceFile.uri,
+          focus: focusFile.uri,
+        };
+        this.wavReady = true;
       } catch (err) {
-        console.warn('SoundEngine init warning:', err);
+        console.warn('SoundEngine WAV init warning:', err);
       }
     })();
 
     return this.initPromise;
   }
 
-  private playFromBank(bank: PooledAudioBank | undefined, playbackRate = 1): void {
-    if (!this.enabled || !bank || bank.slots.length === 0) return;
+  /** Lazily creates the compact 10-player pool on first user interaction (zero boot AVPlayer overhead). */
+  warmUp(): void {
+    if (!this.enabled || this.playersLoaded) return;
+    if (!this.wavReady) {
+      void this.init().then(() => {
+        if (!this.playersLoaded && this.wavReady) {
+          this.ensurePlayersCreated();
+        }
+      });
+      return;
+    }
+    this.ensurePlayersCreated();
+  }
+
+  private ensurePlayersCreated(): void {
+    if (this.playersLoaded || !this.wavReady) return;
+    try {
+      this.playersLoaded = true;
+      setAudioModeAsync({
+        playsInSilentMode: true,
+        interruptionMode: 'mixWithOthers',
+      }).catch(() => {});
+
+      // Compact 10-player state-machine pool
+      this.shutterBank = makeBank([this.uris.shutter], 95);
+      this.dialBank = makeBank([this.uris.dial, this.uris.dial, this.uris.dial], 36);
+      this.vernierBank = makeBank([this.uris.vernier, this.uris.vernier], 26);
+      this.drumBank = makeBank([this.uris.drum], 72);
+      this.switchBank = makeBank([this.uris.sw], 64);
+      this.boundaryBank = makeBank([this.uris.boundary], 56);
+      this.advanceBank = makeBank([this.uris.advance], 160);
+      this.focusBank = makeBank([this.uris.focus], 42);
+    } catch {
+      this.playersLoaded = false;
+    }
+  }
+
+  private playFromBank(bank: PooledAudioBank, playbackRate = 1): void {
+    if (!this.enabled) return;
+    if (!this.playersLoaded) {
+      this.warmUp();
+    }
+    if (bank.slots.length === 0) return;
 
     const count = bank.slots.length;
     let chosen: PooledSlot | null = null;

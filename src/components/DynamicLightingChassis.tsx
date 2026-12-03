@@ -16,9 +16,17 @@ interface LightVector {
 
 const ChassisLightContext = createContext<SharedValue<LightVector> | null>(null);
 const liveLightSnapshot: LightVector = { x: -0.45, y: 0.72 };
+const lightListeners = new Set<() => void>();
 
 export function getChassisLightSnapshot(): LightVector {
   return liveLightSnapshot;
+}
+
+export function subscribeChassisLight(cb: () => void): () => void {
+  lightListeners.add(cb);
+  return () => {
+    lightListeners.delete(cb);
+  };
 }
 
 export function useChassisLight(): SharedValue<LightVector> {
@@ -46,18 +54,24 @@ export function DynamicLightingChassis({ skin, children }: DynamicLightingChassi
     Accelerometer.isAvailableAsync()
       .then((available) => {
         if (!available) return;
-        Accelerometer.setUpdateInterval(50);
+        Accelerometer.setUpdateInterval(100);
         sub = Accelerometer.addListener(({ x, y }) => {
           const cx = Math.max(-1, Math.min(1, x));
           const cy = Math.max(-1, Math.min(1, y));
+          const nx = -0.45 + cx * 0.55;
+          const ny = 0.72 - cy * 0.45;
+          if (
+            Math.abs(nx - liveLightSnapshot.x) < 0.02 &&
+            Math.abs(ny - liveLightSnapshot.y) < 0.02
+          ) {
+            return;
+          }
           tiltX.set(withSpring(cx, { damping: 20, stiffness: 130 }));
           tiltY.set(withSpring(cy, { damping: 20, stiffness: 130 }));
-          liveLightSnapshot.x = -0.45 + cx * 0.55;
-          liveLightSnapshot.y = 0.72 - cy * 0.45;
-          lightVecSV.set({
-            x: liveLightSnapshot.x,
-            y: liveLightSnapshot.y,
-          });
+          liveLightSnapshot.x = nx;
+          liveLightSnapshot.y = ny;
+          lightVecSV.set({ x: nx, y: ny });
+          lightListeners.forEach((cb) => cb());
         });
       })
       .catch(() => {});

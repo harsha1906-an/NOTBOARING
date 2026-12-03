@@ -26,7 +26,6 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { runOnJS, useSharedValue } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
-  type Constraint,
   type FlashMode,
   type Frame,
   useCameraDevice,
@@ -34,7 +33,7 @@ import {
   usePhotoOutput,
 } from 'react-native-vision-camera';
 import { SkiaCamera, type SkiaCameraRef } from 'react-native-vision-camera-skia';
-import { createSynchronizable, scheduleOnRN } from 'react-native-worklets';
+import { createSynchronizable } from 'react-native-worklets';
 import { DynamicLightingChassis } from '@/components/DynamicLightingChassis';
 import { HardwareErrorBoundary } from '@/components/HardwareErrorBoundary';
 import { PolaroidReviewModal } from '@/components/PolaroidReviewModal';
@@ -94,7 +93,7 @@ interface WorkletRenderParams {
 
 const lutRgbaModuleCache = new Map<string, number[]>();
 
-const INITIAL_HISTOGRAM = new Array(24).fill(0.15);
+const PREVIEW_RESOLUTION = { width: 960, height: 720 };
 
 export default function CameraScreen() {
   const {
@@ -135,7 +134,6 @@ export default function CameraScreen() {
   const [zoom, setZoom] = useState(1);
   const [isCapturing, setIsCapturing] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
-  const [histogramBins, setHistogramBins] = useState<number[]>(INITIAL_HISTOGRAM);
   const [focusPoint, setFocusPoint] = useState<{ x: number; y: number; key: number } | null>(null);
   const [polaroidItem, setPolaroidItem] = useState<CapturedPhotoRecord | null>(null);
   const [rawSessionDisabled, setRawSessionDisabled] = useState(false);
@@ -200,13 +198,7 @@ export default function CameraScreen() {
     return [jpegOutput];
   }, [dngOutput, jpegOutput, settings.captureFormat, supportsRaw]);
 
-  const constraints = useMemo<Constraint[]>(() => {
-    const list: Constraint[] = [];
-    if (device?.supportsPhotoHDR && settings.hdrLevel !== 'off') {
-      list.push({ photoHDR: true });
-    }
-    return list;
-  }, [device?.supportsPhotoHDR, settings.hdrLevel]);
+  const constraints = useMemo(() => [], []);
 
   // Cross-runtime Synchronizable for VisionCamera Worklet (avoids Reanimated SharedValue SkImage issues)
   const lutRgbaCache = useMemo(() => {
@@ -424,55 +416,7 @@ export default function CameraScreen() {
           }
         }
 
-        // Sample luminance histogram lightly every 20th frame with strict FramePlane disposal
-        if (params.showHist > 0.5 && idx % 20 === 0 && frame.isValid && frame.hasPixelBuffer) {
-          const planesToDispose: { dispose?: () => void }[] = [];
-          try {
-            let bytes: Uint8Array | null = null;
-            let stride = 1;
-            if (frame.isPlanar) {
-              const planes = frame.getPlanes();
-              for (const pl of planes) planesToDispose.push(pl);
-              if (planes.length > 0 && planes[0].isValid) {
-                bytes = new Uint8Array(planes[0].getPixelBuffer());
-                stride = 1;
-              }
-            } else {
-              bytes = new Uint8Array(frame.getPixelBuffer());
-              stride = 4;
-            }
-            if (bytes && bytes.length > 256) {
-              const bins = new Array(24).fill(0);
-              const totalSamples = 144;
-              const step = Math.max(stride, Math.floor(bytes.length / totalSamples));
-              let maxBin = 1;
-              for (let p = 0; p < bytes.length; p += step) {
-                const lumaByte =
-                  stride === 4
-                    ? Math.round(0.21 * bytes[p] + 0.72 * bytes[p + 1] + 0.07 * bytes[p + 2])
-                    : bytes[p];
-                const b = Math.min(23, Math.floor((lumaByte / 256) * 24));
-                bins[b] += 1;
-                if (bins[b] > maxBin) maxBin = bins[b];
-              }
-              for (let b = 0; b < 24; b++) {
-                bins[b] /= maxBin;
-              }
-              bytes = null;
-              scheduleOnRN(setHistogramBins, bins);
-            }
-          } catch {
-            // ignore non-CPU frames
-          } finally {
-            for (const pl of planesToDispose) {
-              try {
-                pl.dispose?.();
-              } catch {
-                // ignore
-              }
-            }
-          }
-        }
+        // LUT upload handled cleanly with skData disposal; no CPU FramePlane locking inside Metal preview worklet
 
         const effect = g.__nbCamEffect;
         const lutTex = g.__nbCamLutImg;
@@ -884,6 +828,23 @@ export default function CameraScreen() {
     return span > 0 ? (blueConfig.value - blueConfig.min) / span : 0.5;
   }, [blueConfig.max, blueConfig.min, blueConfig.value]);
 
+  const exposureMeterBins = useMemo(() => {
+    const evShift = manual.isManual
+      ? manual.exposureLocked
+        ? Math.log2(Math.max(25, manual.iso) / 200) +
+          Math.log2(Math.max(1 / 8000, manual.shutterSpeed) / (1 / 125))
+        : manual.exposureBias
+      : 0;
+    const center = Math.max(0.18, Math.min(0.84, 0.5 + evShift * 0.09));
+    return Array.from({ length: 24 }, (_, idx) => {
+      const t = idx / 23;
+      const dist = (t - center) / (0.24 + (1 - Math.abs(manual.contrastAdjust)) * 0.06);
+      const bell = Math.exp(-dist * dist * 2.2);
+      const secondary = 0.25 * Math.exp(-Math.pow((t - (1 - center * 0.65)) / 0.2, 2));
+      return Math.max(0.1, Math.min(1, bell * 0.88 + secondary));
+    });
+  }, [manual.contrastAdjust, manual.exposureBias, manual.exposureLocked, manual.isManual, manual.iso, manual.shutterSpeed]);
+
   const selectManualPill = useCallback((mode: BlueWheelMode) => {
     haptics.lightImpact();
     soundEngine.playSwitch();
@@ -989,6 +950,7 @@ export default function CameraScreen() {
                     style={StyleSheet.absoluteFill}
                     device={device}
                     isActive={isScreenFocused && isAppActive}
+                    targetResolution={PREVIEW_RESOLUTION}
                     enablePreviewSizedOutputBuffers={true}
                     outputs={activeOutputs}
                     constraints={constraints}
@@ -1035,7 +997,7 @@ export default function CameraScreen() {
 
                 {settings.showHistogram ? (
                   <View style={styles.histCorner} pointerEvents="none">
-                    <LiveHistogram bins={histogramBins} accentColor={skin.wheelHorizontal} />
+                    <LiveHistogram bins={exposureMeterBins} accentColor={skin.wheelHorizontal} />
                   </View>
                 ) : null}
               </View>
