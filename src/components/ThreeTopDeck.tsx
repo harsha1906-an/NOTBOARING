@@ -36,8 +36,39 @@ interface ThreeTopDeckProps {
 const TEETH = 28;
 const STEP_RAD = (Math.PI * 2) / TEETH;
 const MAX_VEL_RAD = STEP_RAD * 0.72;
+const MAX_DRAG_STEP_RAD = STEP_RAD * 2.2;
 const PLATE_W = 6.95;
 const PLATE_H = 2.95;
+
+function syncTopDetents(engine: TopDeckEngine, speedHint: number): void {
+  const sim = engine.sim;
+  const p = engine.props;
+  const maxIdx = Math.max(0, p.lutCount - 1);
+  const targetDetent = Math.max(0, Math.min(maxIdx, Math.round(sim.angle / STEP_RAD)));
+  if (targetDetent === sim.lastDetentIdx) return;
+
+  const diff = targetDetent - sim.lastDetentIdx;
+  const dir = diff > 0 ? 1 : -1;
+  const clicks = Math.min(3, Math.abs(diff));
+  const clickSpeed = Math.max(Math.abs(speedHint), clicks * 0.16);
+  for (let i = 0; i < clicks; i++) {
+    const delayMs = i * 9;
+    if (delayMs === 0) {
+      haptics.lutDialTick(clickSpeed);
+      soundEngine.playLutTick(clickSpeed);
+    } else {
+      setTimeout(() => {
+        haptics.lutDialTick(clickSpeed);
+        soundEngine.playLutTick(clickSpeed);
+      }, delayMs);
+    }
+  }
+  sim.lastDetentIdx = sim.lastDetentIdx + dir * Math.abs(diff);
+  sim.needsSettle = true;
+  if (targetDetent !== p.lutIndex) {
+    p.onLutIndexChange(targetDetent);
+  }
+}
 
 interface TopDeckEngine {
   props: ThreeTopDeckProps;
@@ -441,16 +472,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
           sim.angle = next;
         }
 
-        const currentDetent = Math.max(0, Math.min(maxIdx, Math.round(sim.angle / STEP_RAD)));
-        if (currentDetent !== sim.lastDetentIdx) {
-          sim.lastDetentIdx = currentDetent;
-          sim.needsSettle = true;
-          haptics.lutDialTick(sim.velocity);
-          soundEngine.playLutTick(sim.velocity);
-          if (currentDetent !== p.lutIndex) {
-            p.onLutIndexChange(currentDetent);
-          }
-        }
+        syncTopDetents(curEngine, sim.velocity);
 
         wheelHolder.rotation.y = sim.angle;
 
@@ -580,12 +602,13 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         const dx = e.x - engine.sim.lastPanX;
         engine.sim.lastPanX = e.x;
         const maxAngle = Math.max(0, engine.props.lutCount - 1) * STEP_RAD;
-        const rawDelta = dx * 0.011;
-        const delta = Math.max(-MAX_VEL_RAD, Math.min(MAX_VEL_RAD, rawDelta));
+        const rawDelta = dx * 0.013;
+        const delta = Math.max(-MAX_DRAG_STEP_RAD, Math.min(MAX_DRAG_STEP_RAD, rawDelta));
         const nextAngle = engine.sim.angle + delta;
         if (nextAngle <= 0 || nextAngle >= maxAngle) {
           engine.sim.angle = Math.max(0, Math.min(maxAngle, nextAngle));
           engine.sim.velocity = 0;
+          syncTopDetents(engine, delta);
           if (!engine.sim.atStopBoundary) {
             engine.sim.atStopBoundary = true;
             haptics.boundaryBump();
@@ -594,7 +617,8 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         } else {
           engine.sim.atStopBoundary = false;
           engine.sim.angle = nextAngle;
-          engine.sim.velocity = Math.max(-MAX_VEL_RAD, Math.min(MAX_VEL_RAD, delta * 0.72));
+          engine.sim.velocity = Math.max(-MAX_VEL_RAD, Math.min(MAX_VEL_RAD, delta * 0.65));
+          syncTopDetents(engine, delta);
         }
       })
       .onEnd((e) => {

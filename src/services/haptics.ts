@@ -22,30 +22,58 @@ class HapticEngine {
   lutDialTick(speed = 0): void {
     if (!this.enabled) return;
     const now = Date.now();
-    if (now - this.lastLutTickAt < 16) return;
+    if (now - this.lastLutTickAt < 4) return;
     this.lastLutTickAt = now;
 
+    const fast = Math.abs(speed) > 0.14;
     if (IS_ANDROID) {
-      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Context_Click).catch(() => {});
+      Haptics.impactAsync(
+        fast ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Rigid,
+      ).catch(() => {});
+      if (fast) {
+        this.schedule(8, () => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+        });
+      }
       return;
     }
-    const style =
-      Math.abs(speed) > 0.2 ? Haptics.ImpactFeedbackStyle.Rigid : Haptics.ImpactFeedbackStyle.Heavy;
-    Haptics.impactAsync(style).catch(() => {});
+    Haptics.impactAsync(
+      fast ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Rigid,
+    ).catch(() => {});
+    if (fast) {
+      this.schedule(7, () => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+      });
+    }
   }
 
   /** Crisp precision steel caliper tick for the Blue Vertical Value Wheel & precision steppers. */
-  vernierDialTick(): void {
+  vernierDialTick(speed = 0): void {
     if (!this.enabled) return;
     const now = Date.now();
-    if (now - this.lastVernierTickAt < 14) return;
+    if (now - this.lastVernierTickAt < 4) return;
     this.lastVernierTickAt = now;
 
+    const fast = Math.abs(speed) > 0.14;
     if (IS_ANDROID) {
-      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Clock_Tick).catch(() => {});
+      Haptics.impactAsync(
+        fast ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Medium,
+      ).catch(() => {});
+      if (fast) {
+        this.schedule(7, () => {
+          Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Clock_Tick).catch(() => {});
+        });
+      }
       return;
     }
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+    Haptics.impactAsync(
+      fast ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Rigid,
+    ).catch(() => {});
+    if (fast) {
+      this.schedule(7, () => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+      });
+    }
   }
 
   /** Backwards-compatible dial detent alias mapped to sharp mechanical tick. */

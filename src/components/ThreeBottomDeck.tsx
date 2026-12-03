@@ -29,8 +29,41 @@ const DRUM_LABELS = ['0.5', '1', '2', '5', '8'];
 const TEETH = 28;
 const WHEEL_STEP_RAD = (Math.PI * 2) / TEETH;
 const MAX_WHEEL_VEL_RAD = WHEEL_STEP_RAD * 0.72;
+const MAX_DRAG_WHEEL_STEP_RAD = WHEEL_STEP_RAD * 2.2;
 const PLATE_W = 6.95;
 const PLATE_H = 3.12;
+
+function syncBottomWheelSteps(engine: BottomDeckEngine, speedHint: number): void {
+  const sim = engine.sim;
+  const p = engine.props;
+  const safeStep = Math.max(0.0001, p.blueStep);
+  const maxSteps = Math.max(0, Math.round((p.blueMax - p.blueMin) / safeStep));
+  const currentStep = Math.max(
+    0,
+    Math.min(maxSteps, Math.round(-sim.wheelAngle / WHEEL_STEP_RAD)),
+  );
+  if (currentStep === sim.lastWheelStep) return;
+
+  const diff = currentStep - sim.lastWheelStep;
+  const clicks = Math.min(3, Math.abs(diff));
+  const clickSpeed = Math.max(Math.abs(speedHint), clicks * 0.16);
+  for (let i = 0; i < clicks; i++) {
+    const delayMs = i * 9;
+    if (delayMs === 0) {
+      haptics.vernierDialTick(clickSpeed);
+      soundEngine.playVernierTick(clickSpeed);
+    } else {
+      setTimeout(() => {
+        haptics.vernierDialTick(clickSpeed);
+        soundEngine.playVernierTick(clickSpeed);
+      }, delayMs);
+    }
+  }
+  sim.lastWheelStep = currentStep;
+  sim.needsSettle = true;
+  const snapped = Math.max(p.blueMin, Math.min(p.blueMax, p.blueMin + currentStep * p.blueStep));
+  p.onBlueChange(Number(snapped.toFixed(3)));
+}
 
 function getDrumAngleForLabel(label: string): number {
   const norm = label === '.5' ? '0.5' : label;
@@ -524,18 +557,7 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
           sim.wheelAngle = next;
         }
 
-        const currentStep = Math.max(
-          0,
-          Math.min(maxSteps, Math.round(-sim.wheelAngle / WHEEL_STEP_RAD)),
-        );
-        if (currentStep !== sim.lastWheelStep) {
-          sim.lastWheelStep = currentStep;
-          sim.needsSettle = true;
-          const snapped = Math.max(p.blueMin, Math.min(p.blueMax, p.blueMin + currentStep * p.blueStep));
-          haptics.vernierDialTick();
-          soundEngine.playVernierTick(sim.wheelVelocity);
-          p.onBlueChange(Number(snapped.toFixed(3)));
-        }
+        syncBottomWheelSteps(curEngine, sim.wheelVelocity);
         wheelHolder.rotation.x = sim.wheelAngle;
 
         const drumDiff = sim.drumTargetAngle - sim.drumAngle;
@@ -693,12 +715,13 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
         const maxSteps = Math.max(0, Math.round((p.blueMax - p.blueMin) / safeStep));
         const minWheelAngle = -maxSteps * WHEEL_STEP_RAD;
         const maxWheelAngle = 0;
-        const rawDelta = dy * 0.013;
-        const delta = Math.max(-MAX_WHEEL_VEL_RAD, Math.min(MAX_WHEEL_VEL_RAD, rawDelta));
+        const rawDelta = dy * 0.014;
+        const delta = Math.max(-MAX_DRAG_WHEEL_STEP_RAD, Math.min(MAX_DRAG_WHEEL_STEP_RAD, rawDelta));
         const nextAngle = engine.sim.wheelAngle + delta;
         if (nextAngle >= maxWheelAngle || nextAngle <= minWheelAngle) {
           engine.sim.wheelAngle = Math.max(minWheelAngle, Math.min(maxWheelAngle, nextAngle));
           engine.sim.wheelVelocity = 0;
+          syncBottomWheelSteps(engine, delta);
           if (!engine.sim.atStopBoundary) {
             engine.sim.atStopBoundary = true;
             haptics.boundaryBump();
@@ -709,8 +732,9 @@ export function ThreeBottomDeck(props: ThreeBottomDeckProps) {
           engine.sim.wheelAngle = nextAngle;
           engine.sim.wheelVelocity = Math.max(
             -MAX_WHEEL_VEL_RAD,
-            Math.min(MAX_WHEEL_VEL_RAD, delta * 0.72),
+            Math.min(MAX_WHEEL_VEL_RAD, delta * 0.65),
           );
+          syncBottomWheelSteps(engine, delta);
         }
       })
       .onEnd((e) => {

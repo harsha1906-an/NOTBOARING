@@ -95,7 +95,7 @@ interface WorkletRenderParams {
 
 const lutRgbaModuleCache = new Map<string, number[]>();
 
-const PREVIEW_RESOLUTION = { width: 960, height: 720 };
+const PREVIEW_RESOLUTION = { width: 640, height: 480 };
 
 export default function CameraScreen() {
   const {
