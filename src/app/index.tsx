@@ -262,20 +262,37 @@ export default function CameraScreen() {
   }, [cameraPosition, device, dngOutput, rawSessionDisabled]);
 
   const activeOutputs = useMemo(() => {
+    if (Platform.OS === 'ios') {
+      // Apple AVCaptureSession allows strictly ONE AVCapturePhotoOutput per session.
+      if (supportsRaw && settings.captureFormat === 'superraw_dng') {
+        return [dngOutput];
+      }
+      return [jpegOutput];
+    }
     if (supportsRaw && settings.captureFormat !== 'graded_jpeg') {
       return [jpegOutput, dngOutput];
     }
     return [jpegOutput];
   }, [dngOutput, jpegOutput, settings.captureFormat, supportsRaw]);
 
+  const attachedJpegOutput = useMemo(
+    () => (activeOutputs.includes(jpegOutput) ? jpegOutput : null),
+    [activeOutputs, jpegOutput],
+  );
+
+  const attachedDngOutput = useMemo(
+    () => (activeOutputs.includes(dngOutput) ? dngOutput : null),
+    [activeOutputs, dngOutput],
+  );
+
   const constraints = useMemo<Constraint[]>(
     () => [
       { fps: 60 },
-      { resolutionBias: jpegOutput },
+      { resolutionBias: activeOutputs[0] ?? jpegOutput },
       { videoStabilizationMode: 'off' },
       { previewStabilizationMode: 'off' },
     ],
-    [jpegOutput],
+    [activeOutputs, jpegOutput],
   );
 
   // Cross-runtime Synchronizable for VisionCamera Worklet + cached Base64 strip for native GPU LUT
@@ -828,8 +845,8 @@ export default function CameraScreen() {
     soundEngine.playShutter();
     try {
       const record = await captureAndProcessPhoto({
-        photoOutput: jpegOutput,
-        rawPhotoOutput: supportsRaw ? dngOutput : null,
+        photoOutput: attachedJpegOutput,
+        rawPhotoOutput: attachedDngOutput,
         takeViewfinderSnapshot: () => skiaCameraRef.current?.takeSnapshot(),
         settings,
         lut: activeLut,
@@ -838,7 +855,7 @@ export default function CameraScreen() {
         flashMode,
         lensLabel: `${zoomStops[currentZoomIndex]?.label ?? zoom.toFixed(1).replace(/\.0$/, '')}×`,
         cameraPosition,
-        supportsRaw,
+        supportsRaw: attachedDngOutput != null,
       });
       await addCapturedPhoto(record);
       haptics.shutterSaved();
@@ -857,16 +874,15 @@ export default function CameraScreen() {
     activeLut,
     activeLutStrip,
     addCapturedPhoto,
+    attachedDngOutput,
+    attachedJpegOutput,
     cameraPosition,
     currentZoomIndex,
-    dngOutput,
     flashMode,
     isCapturing,
-    jpegOutput,
     manual,
     settings,
     showToast,
-    supportsRaw,
     zoom,
     zoomStops,
   ]);
@@ -1241,7 +1257,14 @@ export default function CameraScreen() {
       return;
     }
     console.warn('Camera session error:', err);
-    if (msg.toLowerCase().includes('raw') || msg.toLowerCase().includes('dng')) {
+    const lower = msg.toLowerCase();
+    if (
+      lower.includes('raw') ||
+      lower.includes('dng') ||
+      lower.includes('cannot be added to camera session') ||
+      lower.includes('photooutput') ||
+      lower.includes('not yet connected')
+    ) {
       setRawSessionDisabled((prev) => (prev ? prev : true));
     }
   }, []);

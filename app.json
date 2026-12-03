@@ -63,7 +63,8 @@
       "expo-document-picker",
       "expo-image",
       "expo-asset",
-      "./plugins/withAndroidMinSdk26"
+      "./plugins/withAndroidMinSdk26",
+      "expo-sharing"
     ]
   }
 }

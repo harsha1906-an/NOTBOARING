@@ -112,37 +112,51 @@ class NbTactileModule : Module() {
         val useLinearHaptics = hasAmp || hasTickPrimitives
 
         val effect: VibrationEffect = if (useLinearHaptics && hasAmp) {
-          // Precision linear/LRA haptic motor (Pixel, flagship Xiaomi/Samsung/OnePlus)
-          val (durationMs, amplitude) = when (kind) {
-            "lut" -> 12L to (225 + (clamped * 30).roundToInt()).coerceIn(210, 255)
-            "vernier" -> 11L to (215 + (clamped * 40).roundToInt()).coerceIn(200, 255)
-            "drum" -> 16L to 255
-            "switch" -> 13L to 240
-            "shutter" -> 20L to 255
-            "boundary" -> 22L to 255
-            "focus" -> 9L to 180
-            "success" -> 18L to 255
-            "error" -> 28L to 255
-            "medium" -> 14L to 225
-            else -> 12L to 225
+          // Punchy full-drive pulses for flagship X-axis LRAs (Vivo X300 FE, iQOO 13/13R, OnePlus, Pixel)
+          when (kind) {
+            "shutter" -> VibrationEffect.createWaveform(
+              longArrayOf(0L, 26L, 16L, 36L),
+              intArrayOf(0, 255, 0, 255),
+              -1
+            )
+            "drum" -> VibrationEffect.createWaveform(
+              longArrayOf(0L, 26L, 10L, 20L),
+              intArrayOf(0, 255, 0, 255),
+              -1
+            )
+            "success" -> VibrationEffect.createWaveform(
+              longArrayOf(0L, 22L, 14L, 28L),
+              intArrayOf(0, 240, 0, 255),
+              -1
+            )
+            "error" -> VibrationEffect.createWaveform(
+              longArrayOf(0L, 30L, 18L, 36L, 18L, 36L),
+              intArrayOf(0, 255, 0, 255, 0, 255),
+              -1
+            )
+            "lut" -> VibrationEffect.createOneShot((26L - (clamped * 4).roundToInt()).coerceIn(20L, 28L), 255)
+            "vernier" -> VibrationEffect.createOneShot((24L - (clamped * 4).roundToInt()).coerceIn(19L, 26L), 255)
+            "switch" -> VibrationEffect.createOneShot(30L, 255)
+            "boundary" -> VibrationEffect.createOneShot(44L, 255)
+            "focus" -> VibrationEffect.createOneShot(18L, 235)
+            "medium" -> VibrationEffect.createOneShot(28L, 255)
+            else -> VibrationEffect.createOneShot(26L, 255)
           }
-          VibrationEffect.createOneShot(durationMs, amplitude)
         } else {
-          // Normal ERM vibrator motor: needs slightly wider pulse & DEFAULT_AMPLITUDE to spin reliably
-          val durationMs = when (kind) {
-            "lut" -> (24L - (clamped * 4).roundToInt()).coerceIn(18L, 26L)
-            "vernier" -> (22L - (clamped * 4).roundToInt()).coerceIn(16L, 24L)
-            "drum" -> 30L
-            "switch" -> 26L
-            "shutter" -> 38L
-            "boundary" -> 40L
-            "focus" -> 18L
-            "success" -> 32L
-            "error" -> 48L
-            "medium" -> 26L
-            else -> 24L
+          // Standard ERM vibrator motor: needs wider pulse & DEFAULT_AMPLITUDE to spin reliably
+          when (kind) {
+            "shutter" -> VibrationEffect.createWaveform(longArrayOf(0L, 30L, 18L, 38L), -1)
+            "lut" -> VibrationEffect.createOneShot((26L - (clamped * 4).roundToInt()).coerceIn(20L, 28L), VibrationEffect.DEFAULT_AMPLITUDE)
+            "vernier" -> VibrationEffect.createOneShot((24L - (clamped * 4).roundToInt()).coerceIn(18L, 26L), VibrationEffect.DEFAULT_AMPLITUDE)
+            "drum" -> VibrationEffect.createOneShot(34L, VibrationEffect.DEFAULT_AMPLITUDE)
+            "switch" -> VibrationEffect.createOneShot(28L, VibrationEffect.DEFAULT_AMPLITUDE)
+            "boundary" -> VibrationEffect.createOneShot(44L, VibrationEffect.DEFAULT_AMPLITUDE)
+            "focus" -> VibrationEffect.createOneShot(20L, VibrationEffect.DEFAULT_AMPLITUDE)
+            "success" -> VibrationEffect.createOneShot(34L, VibrationEffect.DEFAULT_AMPLITUDE)
+            "error" -> VibrationEffect.createOneShot(50L, VibrationEffect.DEFAULT_AMPLITUDE)
+            "medium" -> VibrationEffect.createOneShot(28L, VibrationEffect.DEFAULT_AMPLITUDE)
+            else -> VibrationEffect.createOneShot(26L, VibrationEffect.DEFAULT_AMPLITUDE)
           }
-          VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
         }
 
         if (!loggedFirstHaptic) {
@@ -150,9 +164,9 @@ class NbTactileModule : Module() {
           Log.i(TAG, "First haptic fired kind=$kind linear=$useLinearHaptics hasAmp=$hasAmp sdk=${Build.VERSION.SDK_INT}")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-          // Use USAGE_HARDWARE_FEEDBACK so camera hardware dials vibrate even when system "Touch feedback" is OFF
+          // USAGE_ALARM avoids OEM FuntouchOS/OriginOS/system Touch-Feedback amplitude throttling
           val vibAttrs = VibrationAttributes.Builder()
-            .setUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
+            .setUsage(VibrationAttributes.USAGE_ALARM)
             .build()
           vib.vibrate(effect, vibAttrs)
         } else {

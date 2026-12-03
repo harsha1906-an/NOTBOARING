@@ -447,9 +447,14 @@ function StableSkiaCameraImpl({
       ? device === 'front'
       : device.position === 'front';
 
+  const combinedOutputs = useMemo<CameraOutput[]>(
+    () => [...outputs, frameOutput],
+    [frameOutput, outputs],
+  );
+
   const camera = useCamera({
     isActive,
-    outputs: [...outputs, frameOutput] as CameraOutput[],
+    outputs: combinedOutputs,
     constraints,
     zoom,
     exposure,

@@ -8,6 +8,7 @@ import {
 } from '@shopify/react-native-skia';
 import { File } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library';
+import { Platform } from 'react-native';
 import type { CameraPhotoOutput, FlashMode } from 'react-native-vision-camera';
 import type {
   AppSettings,
@@ -209,12 +210,35 @@ export async function captureAndProcessPhoto(params: CaptureParams): Promise<Cap
   // 4. Save to device Photos / Media Library (both graded JPEG and DNG if present)
   let mediaAssetId: string | undefined;
   try {
-    const perm = await requestPermissionsAsync(true, ['photo']);
-    if (perm.granted) {
+    const saveAssetsToMediaLibrary = async () => {
       const asset = await Asset.create(gradedFile.uri);
       mediaAssetId = asset.id;
       if (rawDngUri) {
         await Asset.create(rawDngUri).catch(() => {});
+      }
+    };
+
+    const canWriteWithoutReadPerm =
+      Platform.OS === 'android' && Number(Platform.Version) >= 29;
+
+    if (canWriteWithoutReadPerm) {
+      try {
+        // Android 10+ Scoped Storage inserts into MediaStore DCIM directly without requiring
+        // legacy storage permissions (avoids ACCESS_MEDIA_LOCATION-only writeOnly denials on API 33+).
+        await saveAssetsToMediaLibrary();
+      } catch {
+        const perm = await requestPermissionsAsync(false, ['photo']);
+        if (perm.granted) {
+          await saveAssetsToMediaLibrary();
+        }
+      }
+    } else {
+      const perm = await requestPermissionsAsync(
+        Platform.OS === 'ios',
+        Platform.OS === 'android' ? ['photo'] : undefined,
+      );
+      if (perm.granted) {
+        await saveAssetsToMediaLibrary();
       }
     }
   } catch (err) {

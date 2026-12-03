@@ -1,5 +1,6 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
+import * as Sharing from 'expo-sharing';
 import { ArrowLeft, Info, Share2, Trash2, X } from 'lucide-react-native';
 import React, { useState } from 'react';
 import {
@@ -45,6 +46,15 @@ export default function GalleryScreen() {
 
   const handleShare = async (item: CapturedPhotoRecord) => {
     try {
+      const canShareFile = await Sharing.isAvailableAsync();
+      if (canShareFile) {
+        await Sharing.shareAsync(item.gradedUri, {
+          mimeType: 'image/jpeg',
+          UTI: 'public.jpeg',
+          dialogTitle: `Share photo (${item.lutName})`,
+        });
+        return;
+      }
       await Share.share({
         url: item.gradedUri,
         message: `Shot on !Camera Unbound (${item.lutName})`,
