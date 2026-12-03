@@ -10,7 +10,7 @@ import {
   TileMode,
 } from '@shopify/react-native-skia';
 import { router, useFocusEffect } from 'expo-router';
-import { Camera as CameraIcon } from 'lucide-react-native';
+import { Camera as CameraIcon, RefreshCw, Zap, ZapOff } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -26,9 +26,11 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { runOnJS, useSharedValue } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  type CameraDevice,
   type FlashMode,
   type Frame,
   useCameraDevice,
+  useCameraDevices,
   useCameraPermission,
   usePhotoOutput,
 } from 'react-native-vision-camera';
@@ -127,11 +129,71 @@ export default function CameraScreen() {
     return () => sub.remove();
   }, []);
 
-  const device = useCameraDevice(cameraPosition);
+  const allDevices = useCameraDevices();
+  const primaryDevice = useCameraDevice(cameraPosition, {
+    physicalDevices:
+      cameraPosition === 'back'
+        ? ['ultra-wide-angle', 'wide-angle', 'telephoto']
+        : ['wide-angle', 'true-depth'],
+  });
+  const ultraWideBackDevice = useMemo(() => {
+    return allDevices.find(
+      (d) =>
+        d.position === 'back' &&
+        (d.type === 'ultra-wide-angle' ||
+          d.physicalDevices?.some((p) => p.type === 'ultra-wide-angle')),
+    );
+  }, [allDevices]);
+
+  const [useUltraWideDevice, setUseUltraWideDevice] = useState(false);
+  const device: CameraDevice | undefined =
+    cameraPosition === 'back' && useUltraWideDevice && ultraWideBackDevice
+      ? ultraWideBackDevice
+      : primaryDevice;
+
+  const isVirtualUltraWide = useMemo(() => {
+    if (!primaryDevice || cameraPosition !== 'back') return false;
+    const hasUwConstituent = primaryDevice.physicalDevices?.some(
+      (p) => p.type === 'ultra-wide-angle',
+    );
+    return (
+      Boolean(hasUwConstituent) &&
+      primaryDevice.minZoom >= 0.99 &&
+      (primaryDevice.zoomLensSwitchFactors?.length ?? 0) > 0
+    );
+  }, [cameraPosition, primaryDevice]);
+
+  const neutralBackZoom = useMemo(() => {
+    if (!primaryDevice || cameraPosition !== 'back') return 1;
+    if (isVirtualUltraWide && primaryDevice.zoomLensSwitchFactors.length > 0) {
+      return primaryDevice.zoomLensSwitchFactors[0];
+    }
+    return Math.max(primaryDevice.minZoom, Math.min(primaryDevice.maxZoom, 1));
+  }, [cameraPosition, isVirtualUltraWide, primaryDevice]);
+
   const skiaCameraRef = useRef<StableSkiaCameraRef>(null);
 
-  const [flashMode] = useState<FlashMode>('off');
+  const [flashMode, setFlashMode] = useState<FlashMode>('off');
+  const [torchOn, setTorchOn] = useState(false);
   const [zoom, setZoom] = useState(1);
+
+  const lastResetDeviceIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!primaryDevice) return;
+    if (lastResetDeviceIdRef.current !== primaryDevice.id) {
+      lastResetDeviceIdRef.current = primaryDevice.id;
+      setUseUltraWideDevice(false);
+      setZoom(neutralBackZoom);
+    }
+  }, [neutralBackZoom, primaryDevice]);
+
+  // Eagerly warm sound banks slightly after camera mount so the first wheel touch never drops audio
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void soundEngine.init().then(() => soundEngine.warmUp());
+    }, 450);
+    return () => clearTimeout(t);
+  }, []);
   const [isCapturing, setIsCapturing] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [focusPoint, setFocusPoint] = useState<{ x: number; y: number; key: number } | null>(null);
@@ -487,24 +549,107 @@ export default function CameraScreen() {
     [renderParamsSync],
   );
 
-  // Zoom options tailored to current hardware minZoom/maxZoom
+  // Zoom stops tailored to hardware (supports iOS Virtual Multi-Cam 0.5x AND standalone physical Ultra-Wide)
   const zoomStops = useMemo(() => {
-    const minZ = device?.minZoom ?? 1;
-    const maxZ = device?.maxZoom ?? 8;
-    const candidates = [
-      { label: '0.5', value: minZ < 0.9 ? minZ : 0.5 },
-      { label: '1', value: 1 },
-      { label: '2', value: 2 },
-      { label: maxZ >= 8 ? '8' : '5', value: maxZ >= 8 ? 8 : Math.min(5, maxZ) },
-    ];
-    const filtered = candidates.filter((c) => c.value >= minZ - 0.05 && c.value <= maxZ + 0.05);
-    return filtered.length > 0 ? filtered : [{ label: '1', value: 1 }];
-  }, [device?.maxZoom, device?.minZoom]);
+    if (!primaryDevice) {
+      return [{ label: '1', value: 1, displayValue: 1, useUltraWideOverride: false }];
+    }
+    const minZ = primaryDevice.minZoom;
+    const maxZ = primaryDevice.maxZoom;
+    const stops: {
+      label: string;
+      value: number;
+      displayValue: number;
+      useUltraWideOverride: boolean;
+    }[] = [];
+
+    if (cameraPosition === 'back') {
+      if (isVirtualUltraWide) {
+        const wideBase = neutralBackZoom;
+        stops.push({
+          label: '0.5',
+          value: minZ,
+          displayValue: 0.5,
+          useUltraWideOverride: false,
+        });
+        stops.push({
+          label: '1',
+          value: wideBase,
+          displayValue: 1,
+          useUltraWideOverride: false,
+        });
+        if (maxZ >= wideBase * 1.95) {
+          stops.push({
+            label: '2',
+            value: Number(Math.min(maxZ, wideBase * 2).toFixed(2)),
+            displayValue: 2,
+            useUltraWideOverride: false,
+          });
+        }
+        if (maxZ >= wideBase * 4.8) {
+          const teleMult = maxZ >= wideBase * 7.8 ? 8 : 5;
+          stops.push({
+            label: `${teleMult}`,
+            value: Number(Math.min(maxZ, wideBase * teleMult).toFixed(2)),
+            displayValue: teleMult,
+            useUltraWideOverride: false,
+          });
+        }
+        return stops;
+      }
+
+      if (minZ < 0.9) {
+        stops.push({
+          label: '0.5',
+          value: Number(Math.max(minZ, 0.5).toFixed(2)),
+          displayValue: 0.5,
+          useUltraWideOverride: false,
+        });
+      } else if (ultraWideBackDevice && ultraWideBackDevice.id !== primaryDevice.id) {
+        stops.push({
+          label: '0.5',
+          value: Number(Math.max(ultraWideBackDevice.minZoom, 1).toFixed(2)),
+          displayValue: 0.5,
+          useUltraWideOverride: true,
+        });
+      }
+    }
+
+    stops.push({
+      label: '1',
+      value: 1,
+      displayValue: 1,
+      useUltraWideOverride: false,
+    });
+    if (maxZ >= 1.95) {
+      stops.push({
+        label: '2',
+        value: 2,
+        displayValue: 2,
+        useUltraWideOverride: false,
+      });
+    }
+    if (maxZ >= 4.8 && cameraPosition === 'back') {
+      const teleMult = maxZ >= 7.8 ? 8 : 5;
+      stops.push({
+        label: `${teleMult}`,
+        value: Math.min(teleMult, maxZ),
+        displayValue: teleMult,
+        useUltraWideOverride: false,
+      });
+    }
+    return stops;
+  }, [cameraPosition, isVirtualUltraWide, neutralBackZoom, primaryDevice, ultraWideBackDevice]);
 
   const currentZoomIndex = useMemo(() => {
+    if (useUltraWideDevice) {
+      const uwIdx = zoomStops.findIndex((s) => s.useUltraWideOverride);
+      if (uwIdx >= 0) return uwIdx;
+    }
     let best = 0;
     let bestDiff = Infinity;
     zoomStops.forEach((s, i) => {
+      if (s.useUltraWideOverride) return;
       const diff = Math.abs(s.value - zoom);
       if (diff < bestDiff) {
         bestDiff = diff;
@@ -512,7 +657,62 @@ export default function CameraScreen() {
       }
     });
     return best;
-  }, [zoom, zoomStops]);
+  }, [useUltraWideDevice, zoom, zoomStops]);
+
+  const selectZoomStop = useCallback(
+    (idx: number) => {
+      const target = zoomStops[Math.max(0, Math.min(zoomStops.length - 1, idx))];
+      if (!target) return;
+      setUseUltraWideDevice(target.useUltraWideOverride);
+      setZoom(target.value);
+      showToast(target.label === '0.5' ? 'LENS 0.5× ULTRA-WIDE' : `LENS ${target.label}×`);
+    },
+    [showToast, zoomStops],
+  );
+
+  const toggleCameraPosition = useCallback(() => {
+    haptics.cameraFlip();
+    soundEngine.playSwitch();
+    setRawSessionDisabled(false);
+    setUseUltraWideDevice(false);
+    setTorchOn(false);
+    setCameraPosition((p) => {
+      const next = p === 'back' ? 'front' : 'back';
+      showToast(next === 'front' ? 'FRONT CAMERA' : 'REAR CAMERA');
+      return next;
+    });
+  }, [showToast]);
+
+  const cycleFlashMode = useCallback(() => {
+    if (cameraPosition === 'front' && !device?.hasFlash) {
+      haptics.boundaryBump();
+      soundEngine.playBoundaryThud();
+      showToast('NO FRONT FLASH');
+      return;
+    }
+    haptics.buttonPressRelease();
+    soundEngine.playSwitch();
+    setFlashMode((prev) => {
+      const order: FlashMode[] = ['off', 'auto', 'on'];
+      const next = order[(order.indexOf(prev) + 1) % order.length];
+      showToast(`FLASH ${next.toUpperCase()}`);
+      return next;
+    });
+  }, [cameraPosition, device?.hasFlash, showToast]);
+
+  const toggleTorch = useCallback(() => {
+    if (cameraPosition !== 'back' || !device?.hasTorch) {
+      haptics.boundaryBump();
+      return;
+    }
+    haptics.slideSwitch(!torchOn);
+    soundEngine.playSwitch();
+    setTorchOn((prev) => {
+      const next = !prev;
+      showToast(next ? 'TORCH ON' : 'TORCH OFF');
+      return next;
+    });
+  }, [cameraPosition, device?.hasTorch, showToast, torchOn]);
 
   const pinchStartZoom = useSharedValue(1);
   const applyPinchZoom = useCallback(
@@ -575,7 +775,7 @@ export default function CameraScreen() {
         lutStripImage: activeLutStrip,
         manual,
         flashMode,
-        lensLabel: `${zoom.toFixed(1).replace(/\.0$/, '')}×`,
+        lensLabel: `${zoomStops[currentZoomIndex]?.label ?? zoom.toFixed(1).replace(/\.0$/, '')}×`,
         cameraPosition,
         supportsRaw,
       });
@@ -597,6 +797,7 @@ export default function CameraScreen() {
     activeLutStrip,
     addCapturedPhoto,
     cameraPosition,
+    currentZoomIndex,
     dngOutput,
     flashMode,
     isCapturing,
@@ -606,6 +807,7 @@ export default function CameraScreen() {
     showToast,
     supportsRaw,
     zoom,
+    zoomStops,
   ]);
 
   const handleShutterPress = useCallback(() => {
@@ -958,7 +1160,7 @@ export default function CameraScreen() {
                     exposure={
                       manual.isManual && manual.exposureLocked ? undefined : manual.exposureBias
                     }
-                    torchMode="off"
+                    torchMode={torchOn && cameraPosition === 'back' && device.hasTorch ? 'on' : 'off'}
                     onFrame={onFrame}
                     onSessionConfigSelected={() => setSessionTick((t) => t + 1)}
                     onError={(err) => {
@@ -977,11 +1179,12 @@ export default function CameraScreen() {
               <FocusReticle point={focusPoint} accentColor={skin.wheelHorizontal} />
               <ShutterCurtainOverlay triggerKey={shutterBlinkKey} />
 
-              {/* Interactive Top LUT Pill + Expandable Cinema/Polaroid Film Strip */}
+              {/* Interactive Top LUT Pill + Flash + Camera Flip + Histogram */}
               <View style={styles.topHudOverlay}>
                 <Pressable
                   onPress={() => {
                     haptics.lightImpact();
+                    soundEngine.playSwitch();
                     setLutDrawerOpen((prev) => !prev);
                   }}
                   style={styles.lutBadgePill}
@@ -994,12 +1197,89 @@ export default function CameraScreen() {
                   </Text>
                 </Pressable>
 
-                {settings.showHistogram ? (
-                  <View style={styles.histCorner} pointerEvents="none">
-                    <LiveHistogram bins={exposureMeterBins} accentColor={skin.wheelHorizontal} />
+                <View style={styles.topRightHud}>
+                  <View style={styles.hudQuickBtns}>
+                    <Pressable
+                      onPress={cycleFlashMode}
+                      onLongPress={toggleTorch}
+                      style={[
+                        styles.hudActionBtn,
+                        (flashMode !== 'off' || torchOn) && {
+                          borderColor: skin.wheelHorizontal,
+                          backgroundColor: 'rgba(255, 200, 10, 0.22)',
+                        },
+                      ]}
+                    >
+                      {flashMode === 'off' && !torchOn ? (
+                        <ZapOff size={12} color="#D4D4D8" />
+                      ) : (
+                        <Zap size={12} color={skin.wheelHorizontal} />
+                      )}
+                      <Text
+                        style={[
+                          styles.hudActionText,
+                          (flashMode !== 'off' || torchOn) && { color: skin.wheelHorizontal },
+                        ]}
+                      >
+                        {torchOn ? 'TORCH' : flashMode.toUpperCase()}
+                      </Text>
+                    </Pressable>
+
+                    <Pressable onPress={toggleCameraPosition} style={styles.hudActionBtn}>
+                      <RefreshCw size={12} color="#FFFFFF" />
+                      <Text style={styles.hudActionText}>
+                        {cameraPosition === 'back' ? 'REAR' : 'FRONT'}
+                      </Text>
+                    </Pressable>
                   </View>
-                ) : null}
+
+                  {settings.showHistogram ? (
+                    <View style={styles.histCorner} pointerEvents="none">
+                      <LiveHistogram bins={exposureMeterBins} accentColor={skin.wheelHorizontal} />
+                    </View>
+                  ) : null}
+                </View>
               </View>
+
+              {/* Quick Lens Switcher Rail (0.5× Ultra-Wide / 1× / 2× / 5×) */}
+              {zoomStops.length > 0 ? (
+                <View
+                  style={[
+                    styles.lensRail,
+                    { bottom: manual.isManual ? 124 : 10 },
+                  ]}
+                >
+                  {zoomStops.map((stop, idx) => {
+                    const active = idx === currentZoomIndex;
+                    return (
+                      <Pressable
+                        key={stop.label}
+                        onPress={() => {
+                          haptics.lensDrumSnap();
+                          soundEngine.playDrumNotch();
+                          selectZoomStop(idx);
+                        }}
+                        style={[
+                          styles.lensChip,
+                          active && {
+                            borderColor: skin.wheelHorizontal,
+                            backgroundColor: 'rgba(255, 200, 10, 0.26)',
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.lensChipText,
+                            active && { color: skin.wheelHorizontal },
+                          ]}
+                        >
+                          {stop.label}×
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ) : null}
 
               {lutDrawerOpen ? (
                 <View style={styles.lutDrawerWrap}>
@@ -1199,27 +1479,13 @@ export default function CameraScreen() {
             blueMax={blueConfig.max}
             blueStep={blueConfig.step}
             onNextZoom={() => {
-              const next = zoomStops[(currentZoomIndex + 1) % zoomStops.length];
-              if (next) {
-                setZoom(next.value);
-                showToast(`LENS ${next.value}×`);
-              }
+              selectZoomStop((currentZoomIndex + 1) % zoomStops.length);
             }}
             onPrevZoom={() => {
-              const prev =
-                zoomStops[(currentZoomIndex - 1 + zoomStops.length) % zoomStops.length];
-              if (prev) {
-                setZoom(prev.value);
-                showToast(`LENS ${prev.value}×`);
-              }
+              selectZoomStop((currentZoomIndex - 1 + zoomStops.length) % zoomStops.length);
             }}
             onPressGallery={() => router.push('/gallery')}
-            onLongPressGallery={() => {
-              setRawSessionDisabled(false);
-              setZoom(1);
-              setCameraPosition((p) => (p === 'back' ? 'front' : 'back'));
-              showToast(cameraPosition === 'back' ? 'FRONT SENSOR' : 'BACK SENSOR');
-            }}
+            onLongPressGallery={toggleCameraPosition}
             onPressShutter={handleShutterPress}
             onBlueChange={blueConfig.onChange}
             onTapBlueMode={cycleBlueWheelMode}
@@ -1338,6 +1604,57 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 10,
     fontWeight: '800',
+  },
+  topRightHud: {
+    alignItems: 'flex-end',
+    gap: 6,
+  },
+  hudQuickBtns: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  hudActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(10, 12, 16, 0.78)',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.18)',
+  },
+  hudActionText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+  },
+  lensRail: {
+    position: 'absolute',
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(10, 12, 16, 0.76)',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+  },
+  lensChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  lensChipText: {
+    color: '#E4E4E7',
+    fontSize: 10,
+    fontWeight: '900',
   },
   lutDrawerWrap: {
     position: 'absolute',

@@ -87,7 +87,7 @@ export function generateShutterWav(variantSeed = 1): Uint8Array {
  * `pitchTier` 0..3 scales base pitch when needed, or playbackRate scales tier 1 continuously.
  */
 export function generateDialTickWav(pitchTier = 1): Uint8Array {
-  const durationSec = 0.028;
+  const durationSec = 0.036;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
 
@@ -98,21 +98,22 @@ export function generateDialTickWav(pitchTier = 1): Uint8Array {
 
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    const freq = endHz * Math.pow(startHz / endHz, Math.max(0, 1 - t / 0.022));
+    const freq = endHz * Math.pow(startHz / endHz, Math.max(0, 1 - t / 0.028));
     phase += Math.PI * 2 * freq * dt;
-    const attack = Math.min(1, t / 0.0008);
-    const decay = Math.exp(-t * 170);
-    const tailFade = i > len - 80 ? (len - i) / 80 : 1;
-    out[i] = triangle(phase) * attack * decay * tailFade * 0.42;
+    const attack = Math.min(1, t / 0.0007);
+    const decay = Math.exp(-t * 128);
+    const tailFade = i > len - 96 ? (len - i) / 96 : 1;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.68;
   }
   return encodeWavPcm16(out);
 }
 
 /**
- * Feather-light micrometric vernier tick for the Blue Vertical Value Wheel (caliper feel).
+ * Audible steel caliper vernier tick for the Blue Vertical Value Wheel (exposure/shutter/ISO).
+ * Sized >= 38ms so AVPlayer/ExoPlayer hardware ramps output every single notch crisply.
  */
 export function generateVernierTickWav(): Uint8Array {
-  const durationSec = 0.015;
+  const durationSec = 0.038;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
 
@@ -121,12 +122,13 @@ export function generateVernierTickWav(): Uint8Array {
 
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    const freq = 260 * Math.pow(2150 / 260, Math.max(0, 1 - t / 0.012));
+    const freq = 185 * Math.pow(1950 / 185, Math.max(0, 1 - t / 0.026));
     phase += Math.PI * 2 * freq * dt;
-    const attack = Math.min(1, t / 0.0008);
-    const decay = Math.exp(-t * 280);
-    const tailFade = i > len - 60 ? (len - i) / 60 : 1;
-    out[i] = triangle(phase) * attack * decay * tailFade * 0.28;
+    const attack = Math.min(1, t / 0.0007);
+    const decay = Math.exp(-t * 135);
+    const bodyClick = Math.sin(2 * Math.PI * 620 * t) * Math.exp(-t * 210) * 0.24;
+    const tailFade = i > len - 96 ? (len - i) / 96 : 1;
+    out[i] = (triangle(phase) * 0.78 + bodyClick) * attack * decay * tailFade * 0.66;
   }
   return encodeWavPcm16(out);
 }
@@ -158,7 +160,7 @@ export function generateDrumNotchWav(): Uint8Array {
     }
 
     const tailFade = i > len - 90 ? (len - i) / 90 : 1;
-    out[i] = (stage1 + stage2) * tailFade;
+    out[i] = (stage1 + stage2) * tailFade * 1.25;
   }
   return encodeWavPcm16(out);
 }
@@ -167,7 +169,7 @@ export function generateDrumNotchWav(): Uint8Array {
  * Tactile resin switch clack matching the Three.js WebAudio demo (540Hz -> 85Hz triangle sweep).
  */
 export function generateSwitchWav(): Uint8Array {
-  const durationSec = 0.044;
+  const durationSec = 0.046;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
 
@@ -179,9 +181,9 @@ export function generateSwitchWav(): Uint8Array {
     const freq = 85 * Math.pow(540 / 85, Math.max(0, 1 - t / 0.036));
     phase += Math.PI * 2 * freq * dt;
     const attack = Math.min(1, t / 0.0012);
-    const decay = Math.exp(-t * 130);
+    const decay = Math.exp(-t * 120);
     const tailFade = i > len - 100 ? (len - i) / 100 : 1;
-    out[i] = triangle(phase) * attack * decay * tailFade * 0.46;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.62;
   }
   return encodeWavPcm16(out);
 }
@@ -190,7 +192,7 @@ export function generateSwitchWav(): Uint8Array {
  * Muted solid brass end-stop knock when dialing against parameter limits.
  */
 export function generateBoundaryThudWav(): Uint8Array {
-  const durationSec = 0.036;
+  const durationSec = 0.044;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
 
@@ -199,12 +201,12 @@ export function generateBoundaryThudWav(): Uint8Array {
 
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    const freq = 58 * Math.pow(240 / 58, Math.max(0, 1 - t / 0.028));
+    const freq = 58 * Math.pow(240 / 58, Math.max(0, 1 - t / 0.032));
     phase += Math.PI * 2 * freq * dt;
-    const attack = Math.min(1, t / 0.0015);
-    const decay = Math.exp(-t * 155);
+    const attack = Math.min(1, t / 0.0012);
+    const decay = Math.exp(-t * 125);
     const tailFade = i > len - 80 ? (len - i) / 80 : 1;
-    out[i] = triangle(phase) * attack * decay * tailFade * 0.42;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.6;
   }
   return encodeWavPcm16(out);
 }

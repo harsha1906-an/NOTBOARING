@@ -15,6 +15,7 @@ import {
 interface PooledSlot {
   player: AudioPlayer;
   state: 'idle' | 'playing' | 'rewinding';
+  startedAt: number;
   resetTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -35,6 +36,7 @@ function makeBank(uris: string[], rewindDelayMs: number): PooledAudioBank {
     return {
       player,
       state: 'idle',
+      startedAt: 0,
       resetTimer: null,
     };
   });
@@ -48,13 +50,13 @@ class MechanicalSoundEngine {
   private uris: Record<string, string> = {};
   private enabled = true;
   private shutterBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 95 };
-  private dialBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 36 };
-  private vernierBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 26 };
+  private dialBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 44 };
+  private vernierBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 42 };
   private drumBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 72 };
   private switchBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 64 };
   private boundaryBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 56 };
   private advanceBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 160 };
-  private focusBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 42 };
+  private focusBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 48 };
   private lastBoundaryAt = 0;
 
   setEnabled(enabled: boolean): void {
@@ -68,14 +70,14 @@ class MechanicalSoundEngine {
 
     this.initPromise = (async () => {
       try {
-        const shutterFile = new File(Paths.cache, 'nb_shutter_v4.wav');
-        const dialFile = new File(Paths.cache, 'nb_dial_v4.wav');
-        const vernierFile = new File(Paths.cache, 'nb_vernier_v4.wav');
-        const drumFile = new File(Paths.cache, 'nb_drum_v4.wav');
-        const switchFile = new File(Paths.cache, 'nb_switch_v4.wav');
-        const boundaryFile = new File(Paths.cache, 'nb_boundary_v4.wav');
-        const advanceFile = new File(Paths.cache, 'nb_advance_v4.wav');
-        const focusFile = new File(Paths.cache, 'nb_focus_v4.wav');
+        const shutterFile = new File(Paths.cache, 'nb_shutter_v5.wav');
+        const dialFile = new File(Paths.cache, 'nb_dial_v5.wav');
+        const vernierFile = new File(Paths.cache, 'nb_vernier_v5.wav');
+        const drumFile = new File(Paths.cache, 'nb_drum_v5.wav');
+        const switchFile = new File(Paths.cache, 'nb_switch_v5.wav');
+        const boundaryFile = new File(Paths.cache, 'nb_boundary_v5.wav');
+        const advanceFile = new File(Paths.cache, 'nb_advance_v5.wav');
+        const focusFile = new File(Paths.cache, 'nb_focus_v5.wav');
 
         await Promise.all([
           shutterFile.write(generateShutterWav(1)),
@@ -130,15 +132,15 @@ class MechanicalSoundEngine {
         interruptionMode: 'mixWithOthers',
       }).catch(() => {});
 
-      // Compact 10-player state-machine pool
+      // 6-slot dial & vernier pools ensure zero skipped ticks even on fast flicks
       this.shutterBank = makeBank([this.uris.shutter], 95);
-      this.dialBank = makeBank([this.uris.dial, this.uris.dial, this.uris.dial], 36);
-      this.vernierBank = makeBank([this.uris.vernier, this.uris.vernier], 26);
-      this.drumBank = makeBank([this.uris.drum], 72);
-      this.switchBank = makeBank([this.uris.sw], 64);
+      this.dialBank = makeBank(Array.from({ length: 6 }, () => this.uris.dial), 44);
+      this.vernierBank = makeBank(Array.from({ length: 6 }, () => this.uris.vernier), 42);
+      this.drumBank = makeBank([this.uris.drum, this.uris.drum], 64);
+      this.switchBank = makeBank([this.uris.sw, this.uris.sw], 60);
       this.boundaryBank = makeBank([this.uris.boundary], 56);
       this.advanceBank = makeBank([this.uris.advance], 160);
-      this.focusBank = makeBank([this.uris.focus], 42);
+      this.focusBank = makeBank([this.uris.focus], 48);
     } catch {
       this.playersLoaded = false;
     }
@@ -162,9 +164,29 @@ class MechanicalSoundEngine {
         break;
       }
     }
-    if (!chosen) return;
+    if (!chosen) {
+      // Steal oldest slot rather than silently skipping a dial click during rapid flicks
+      let oldest = bank.slots[0];
+      for (let i = 1; i < count; i++) {
+        if (bank.slots[i].startedAt < oldest.startedAt) {
+          oldest = bank.slots[i];
+        }
+      }
+      chosen = oldest;
+      if (chosen.resetTimer) {
+        clearTimeout(chosen.resetTimer);
+        chosen.resetTimer = null;
+      }
+      try {
+        chosen.player.pause();
+        Promise.resolve(chosen.player.seekTo(0)).catch(() => {});
+      } catch {
+        // ignore seek error on stolen slot
+      }
+    }
 
     chosen.state = 'playing';
+    chosen.startedAt = Date.now();
     try {
       const rate = Math.max(0.7, Math.min(1.55, playbackRate));
       if (Math.abs(chosen.player.playbackRate - rate) > 0.02) {
@@ -181,15 +203,21 @@ class MechanicalSoundEngine {
     chosen.resetTimer = setTimeout(() => {
       chosen.resetTimer = null;
       chosen.state = 'rewinding';
+      let settled = false;
+      const markIdle = () => {
+        if (settled) return;
+        settled = true;
+        chosen.state = 'idle';
+      };
+      // Safety fallback in case a seek promise never settles
+      setTimeout(markIdle, 60);
       try {
         chosen.player.pause();
         Promise.resolve(chosen.player.seekTo(0))
           .catch(() => {})
-          .finally(() => {
-            chosen.state = 'idle';
-          });
+          .finally(markIdle);
       } catch {
-        chosen.state = 'idle';
+        markIdle();
       }
     }, bank.rewindDelayMs);
   }

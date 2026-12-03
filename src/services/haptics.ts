@@ -22,32 +22,30 @@ class HapticEngine {
   lutDialTick(speed = 0): void {
     if (!this.enabled) return;
     const now = Date.now();
-    if (now - this.lastLutTickAt < 26) return;
+    if (now - this.lastLutTickAt < 16) return;
     this.lastLutTickAt = now;
+
+    if (IS_ANDROID) {
+      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Context_Click).catch(() => {});
+      return;
+    }
+    const style =
+      Math.abs(speed) > 0.2 ? Haptics.ImpactFeedbackStyle.Rigid : Haptics.ImpactFeedbackStyle.Heavy;
+    Haptics.impactAsync(style).catch(() => {});
+  }
+
+  /** Crisp precision steel caliper tick for the Blue Vertical Value Wheel & precision steppers. */
+  vernierDialTick(): void {
+    if (!this.enabled) return;
+    const now = Date.now();
+    if (now - this.lastVernierTickAt < 14) return;
+    this.lastVernierTickAt = now;
 
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Clock_Tick).catch(() => {});
       return;
     }
-    const style =
-      Math.abs(speed) > 0.25 ? Haptics.ImpactFeedbackStyle.Rigid : Haptics.ImpactFeedbackStyle.Medium;
-    Haptics.impactAsync(style).catch(() => {});
-  }
-
-  /** Fine micrometric vernier tick for the Blue Vertical Value Wheel & precision steppers. */
-  vernierDialTick(): void {
-    if (!this.enabled) return;
-    const now = Date.now();
-    if (now - this.lastVernierTickAt < 22) return;
-    this.lastVernierTickAt = now;
-
-    if (IS_ANDROID) {
-      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Segment_Frequent_Tick).catch(
-        () => {},
-      );
-      return;
-    }
-    Haptics.selectionAsync().catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
   }
 
   /** Backwards-compatible dial detent alias mapped to sharp mechanical tick. */
@@ -59,14 +57,14 @@ class HapticEngine {
   lensDrumSnap(): void {
     if (!this.enabled) return;
     if (IS_ANDROID) {
-      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Context_Click).catch(() => {});
+      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Confirm).catch(() => {});
       this.schedule(32, () => {
-        Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Segment_Tick).catch(() => {});
+        Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Context_Click).catch(() => {});
       });
       return;
     }
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    this.schedule(34, () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+    this.schedule(32, () => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
     });
   }
@@ -76,27 +74,27 @@ class HapticEngine {
     if (!this.enabled) return;
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Keyboard_Press).catch(() => {});
-      this.schedule(42, () => {
-        Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Keyboard_Release).catch(() => {});
+      this.schedule(40, () => {
+        Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Context_Click).catch(() => {});
       });
       return;
     }
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    this.schedule(42, () => {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft).catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+    this.schedule(40, () => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
     });
   }
 
   /** Tactile button press-in. */
   buttonDown(): void {
     if (!this.enabled) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
   }
 
   /** Tactile button spring release. */
   buttonUp(): void {
     if (!this.enabled) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft).catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
   }
 
   /** Distinct asymmetric feel for Auto <-> Manual Pro mode switching. */
@@ -106,17 +104,20 @@ class HapticEngine {
       Haptics.performAndroidHapticsAsync(
         enteringManual ? Haptics.AndroidHaptics.Toggle_On : Haptics.AndroidHaptics.Toggle_Off,
       ).catch(() => {});
+      this.schedule(44, () => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+      });
       return;
     }
     if (enteringManual) {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      this.schedule(48, () => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+      this.schedule(46, () => {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       });
     } else {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
       this.schedule(36, () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft).catch(() => {});
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       });
     }
   }
@@ -126,22 +127,22 @@ class HapticEngine {
     if (!this.enabled) return;
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Drag_Start).catch(() => {});
-      this.schedule(36, () => {
+      this.schedule(34, () => {
         Haptics.performAndroidHapticsAsync(
-          toTop ? Haptics.AndroidHaptics.Toggle_On : Haptics.AndroidHaptics.Toggle_Off,
+          toTop ? Haptics.AndroidHaptics.Confirm : Haptics.AndroidHaptics.Toggle_Off,
         ).catch(() => {});
       });
       return;
     }
     if (toTop) {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      this.schedule(36, () => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+      this.schedule(34, () => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
       });
     } else {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
-      this.schedule(36, () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+      this.schedule(34, () => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
       });
     }
   }
@@ -151,26 +152,29 @@ class HapticEngine {
     this.slideSwitch(true);
   }
 
-  /** Full 2-stage focal-plane leaf shutter actuation (synced 26ms with WAV second curtain). */
+  /** Full 3-stage focal-plane leaf shutter actuation (synced 24ms with WAV second curtain). */
   shutterActuate(): void {
     if (!this.enabled) return;
     if (IS_ANDROID) {
-      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Confirm).catch(() => {});
-      this.schedule(26, () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press).catch(() => {});
+      this.schedule(24, () => {
+        Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Confirm).catch(() => {});
       });
       return;
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
-    this.schedule(26, () => {
+    this.schedule(24, () => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+    });
+    this.schedule(48, () => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
     });
   }
 
-  /** Soft subtle film-advance settle once image finishes saving. */
+  /** Mechanical film-advance settle once image finishes saving. */
   shutterSaved(): void {
     if (!this.enabled) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft).catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
   }
 
   /** Stage 1 of physical shutter plunger depression. */
@@ -185,27 +189,34 @@ class HapticEngine {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
   }
 
-  /** Delicate optic focus hunt -> lock confirmation settle. */
+  /** Crisp optic focus hunt -> lock confirmation settle. */
   focusLock(): void {
     if (!this.enabled) return;
     if (IS_ANDROID) {
-      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Gesture_Start).catch(() => {});
-      this.schedule(52, () => {
-        Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Segment_Tick).catch(() => {});
+      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Context_Click).catch(() => {});
+      this.schedule(48, () => {
+        Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Clock_Tick).catch(() => {});
       });
       return;
     }
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    this.schedule(54, () => {
-      Haptics.selectionAsync().catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    this.schedule(48, () => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
     });
   }
 
   /** Double-thump DSLR mirror flip when swapping Front/Back sensor. */
   cameraFlip(): void {
     if (!this.enabled) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    this.schedule(58, () => {
+    if (IS_ANDROID) {
+      Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Confirm).catch(() => {});
+      this.schedule(52, () => {
+        Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press).catch(() => {});
+      });
+      return;
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+    this.schedule(52, () => {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
     });
   }
@@ -217,17 +228,20 @@ class HapticEngine {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Reject).catch(() => {});
       return;
     }
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    this.schedule(18, () => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+    });
   }
 
   lightImpact(): void {
     if (!this.enabled) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
   }
 
   mediumImpact(): void {
     if (!this.enabled) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
   }
 
   error(): void {
