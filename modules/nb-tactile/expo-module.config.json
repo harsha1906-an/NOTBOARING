@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["NbTactileModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.nbtactile.NbTactileModule"]
+  }
+}

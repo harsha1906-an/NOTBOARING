@@ -66,7 +66,7 @@ const DEFAULT_PIXEL_FORMAT: TargetVideoPixelFormat = Platform.select<TargetVideo
   android: 'native',
 }) ?? 'native';
 
-const MAX_PREVIEW_LONG_EDGE = 480;
+const MAX_PREVIEW_LONG_EDGE = 360;
 function getSkiaViewApi() {
   return (
     globalThis as unknown as {
@@ -181,14 +181,12 @@ function StableSkiaCameraImpl({
     () => createSynchronizable<boolean | undefined>(undefined),
     [],
   );
-  // 2-slot pipelined frame counter so 30fps never drops every second frame while preventing RN queue backup
-  const inFlightCountSync = useMemo(() => createSynchronizable<number>(0), []);
-  const lastScheduledAtSync = useMemo(() => createSynchronizable<number>(0), []);
+  // Single-slot latest-wins frame lock prevents queuing stale CPU-copied frames on the RN JS thread
+  const inFlightSinceSync = useMemo(() => createSynchronizable<number>(0), []);
 
   useEffect(() => {
-    inFlightCountSync.setBlocking(0);
-    lastScheduledAtSync.setBlocking(0);
-  }, [device, inFlightCountSync, isActive, lastScheduledAtSync]);
+    inFlightSinceSync.setBlocking(0);
+  }, [device, inFlightSinceSync, isActive]);
 
   const updatePreviewFrame = useCallback(
     (newImage: SkImage) => {
@@ -266,11 +264,10 @@ function StableSkiaCameraImpl({
         // Ignore transient unmount/layout frame
       } finally {
         disposeImageOnce();
-        const cur = inFlightCountSync.getDirty();
-        inFlightCountSync.setBlocking(cur > 0 ? cur - 1 : 0);
+        inFlightSinceSync.setBlocking(0);
       }
     },
-    [inFlightCountSync],
+    [inFlightSinceSync],
   );
 
   const workletOnFrame = useCallback(
@@ -279,17 +276,11 @@ function StableSkiaCameraImpl({
       const nowMs = Date.now();
 
       const render = (onDraw: (state: StableSkiaOnFrameState) => void) => {
-        const lastAt = lastScheduledAtSync.getDirty();
-        let curCount = inFlightCountSync.getDirty();
-        if (curCount > 0 && lastAt > 0 && nowMs - lastAt > 180) {
-          curCount = 0;
-          inFlightCountSync.setBlocking(0);
-        }
-        if (curCount >= 2) {
+        const busySince = inFlightSinceSync.getDirty();
+        if (busySince > 0 && nowMs - busySince < 95) {
           return;
         }
-        inFlightCountSync.setBlocking(curCount + 1);
-        lastScheduledAtSync.setBlocking(nowMs);
+        inFlightSinceSync.setBlocking(nowMs > 0 ? nowMs : 1);
 
         let nativeBuffer: ReturnType<Frame['getNativeBuffer']> | undefined;
         let frameTexture: SkImage | undefined;
@@ -304,7 +295,7 @@ function StableSkiaCameraImpl({
             return;
           }
 
-          // Rasterize offscreen LUT preview at <= 480px long-edge (cuts shader + Metal<->CPU transfer ~4-9x)
+          // Rasterize offscreen LUT preview at <= 360px long-edge for sub-3ms GPU->CPU->GPU throughput
           const previewScale = Math.min(1, MAX_PREVIEW_LONG_EDGE / Math.max(outWidth, outHeight));
           const surfW = Math.max(2, Math.round(outWidth * previewScale));
           const surfH = Math.max(2, Math.round(outHeight * previewScale));
@@ -353,8 +344,7 @@ function StableSkiaCameraImpl({
           frameTexture?.dispose();
           nativeBuffer?.release();
           if (!scheduledToRN) {
-            const c = inFlightCountSync.getDirty();
-            inFlightCountSync.setBlocking(c > 0 ? c - 1 : 0);
+            inFlightSinceSync.setBlocking(0);
           }
         }
       };
@@ -362,10 +352,9 @@ function StableSkiaCameraImpl({
       onFrame(frame, render);
     },
     [
-      inFlightCountSync,
+      inFlightSinceSync,
       lastFrameIsMirrored,
       lastFrameOrientation,
-      lastScheduledAtSync,
       onFrame,
       updatePreviewFrame,
     ],

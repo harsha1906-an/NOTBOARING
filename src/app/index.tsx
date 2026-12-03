@@ -27,6 +27,7 @@ import { runOnJS, useSharedValue } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   type CameraDevice,
+  type Constraint,
   type FlashMode,
   type Frame,
   useCameraDevice,
@@ -187,13 +188,18 @@ export default function CameraScreen() {
     }
   }, [neutralBackZoom, primaryDevice]);
 
-  // Eagerly warm sound banks slightly after camera mount so the first wheel touch never drops audio
+  // Eagerly warm native tactile engine & LUT RGBA lookup tables right after boot so zero stalls happen on first spin
   useEffect(() => {
+    void soundEngine.init().then(() => soundEngine.warmUp());
     const t = setTimeout(() => {
-      void soundEngine.init().then(() => soundEngine.warmUp());
-    }, 450);
+      for (const lut of allLuts) {
+        if (!lutRgbaModuleCache.has(lut.id)) {
+          lutRgbaModuleCache.set(lut.id, lutPresetToRgbaArray(lut));
+        }
+      }
+    }, 600);
     return () => clearTimeout(t);
-  }, []);
+  }, [allLuts]);
   const [isCapturing, setIsCapturing] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [focusPoint, setFocusPoint] = useState<{ x: number; y: number; key: number } | null>(null);
@@ -260,7 +266,14 @@ export default function CameraScreen() {
     return [jpegOutput];
   }, [dngOutput, jpegOutput, settings.captureFormat, supportsRaw]);
 
-  const constraints = useMemo(() => [], []);
+  const constraints = useMemo<Constraint[]>(
+    () => [
+      { fps: 30 },
+      { videoStabilizationMode: 'off' },
+      { previewStabilizationMode: 'off' },
+    ],
+    [],
+  );
 
   // Cross-runtime Synchronizable for VisionCamera Worklet (avoids Reanimated SharedValue SkImage issues)
   const lutRgbaCache = useMemo(() => {
@@ -1065,6 +1078,116 @@ export default function CameraScreen() {
   const isRawSlideTop = settings.captureFormat !== 'graded_jpeg';
   const latestThumb = gallery[0]?.gradedUri;
 
+  const isCameraActive = isScreenFocused && isAppActive;
+  const targetExposure =
+    manual.isManual && manual.exposureLocked ? undefined : manual.exposureBias;
+  const targetTorchMode = torchOn && cameraPosition === 'back' && device?.hasTorch ? 'on' : 'off';
+
+  const actionsRef = useRef({
+    allLuts,
+    lutIntensity: settings.lutIntensity,
+    currentZoomIndex,
+    zoomCount: zoomStops.length,
+    manualIsManual: manual.isManual,
+    updateSettings,
+    showToast,
+    selectZoomStop,
+    toggleCameraPosition,
+    handleShutterPress,
+    cycleBlueWheelMode,
+    blueOnChange: blueConfig.onChange,
+  });
+  useEffect(() => {
+    actionsRef.current = {
+      allLuts,
+      lutIntensity: settings.lutIntensity,
+      currentZoomIndex,
+      zoomCount: zoomStops.length,
+      manualIsManual: manual.isManual,
+      updateSettings,
+      showToast,
+      selectZoomStop,
+      toggleCameraPosition,
+      handleShutterPress,
+      cycleBlueWheelMode,
+      blueOnChange: blueConfig.onChange,
+    };
+  });
+
+  const handlePressSliders = useCallback(() => {
+    router.push('/settings');
+  }, []);
+
+  const handleToggleAutoManual = useCallback(() => {
+    const next = !actionsRef.current.manualIsManual;
+    setManual((p) => ({
+      ...p,
+      isManual: next,
+      focusLocked: next ? p.focusLocked : false,
+      exposureLocked: next ? true : false,
+      wbLocked: next ? p.wbLocked : false,
+      exposureBias: next ? p.exposureBias : 0,
+    }));
+    setBlueMode(next ? 'shutter' : 'ev');
+    actionsRef.current.showToast(next ? 'MANUAL PRO MODE' : 'AUTO MODE');
+  }, []);
+
+  const handleLutIndexChange = useCallback((nextIdx: number) => {
+    const a = actionsRef.current;
+    const picked = a.allLuts[nextIdx];
+    if (picked) {
+      a.updateSettings({ activeLutId: picked.id });
+      a.showToast(`${picked.name.toUpperCase()} • ${Math.round(a.lutIntensity * 100)}%`);
+    }
+  }, []);
+
+  const handleToggleRawSlide = useCallback((nextTop: boolean) => {
+    const a = actionsRef.current;
+    a.updateSettings({
+      captureFormat: nextTop ? 'raw_plus_graded' : 'graded_jpeg',
+    });
+    a.showToast(nextTop ? 'SUPERRAW .DNG + LUT' : 'GRADED .JPG');
+  }, []);
+
+  const handleNextZoom = useCallback(() => {
+    const a = actionsRef.current;
+    a.selectZoomStop((a.currentZoomIndex + 1) % a.zoomCount);
+  }, []);
+
+  const handlePrevZoom = useCallback(() => {
+    const a = actionsRef.current;
+    a.selectZoomStop((a.currentZoomIndex - 1 + a.zoomCount) % a.zoomCount);
+  }, []);
+
+  const handlePressGallery = useCallback(() => {
+    router.push('/gallery');
+  }, []);
+
+  const handleLongPressGallery = useCallback(() => {
+    actionsRef.current.toggleCameraPosition();
+  }, []);
+
+  const handlePressShutter = useCallback(() => {
+    actionsRef.current.handleShutterPress();
+  }, []);
+
+  const handleBlueChange = useCallback((nextVal: number) => {
+    actionsRef.current.blueOnChange(nextVal);
+  }, []);
+
+  const handleTapBlueMode = useCallback(() => {
+    actionsRef.current.cycleBlueWheelMode();
+  }, []);
+
+  const handleSessionConfigSelected = useCallback(() => {
+    setSessionTick((t) => t + 1);
+  }, []);
+
+  const handleCameraError = useCallback((err: unknown) => {
+    console.warn('Camera session error:', err);
+    setRawSessionDisabled((prev) => (prev ? prev : true));
+  }, []);
+
   if (!hasPermission) {
     return (
       <DynamicLightingChassis skin={skin}>
@@ -1095,40 +1218,17 @@ export default function CameraScreen() {
         <View style={styles.topDeck}>
           <HardwareErrorBoundary fallbackLabel="Top Hardware Deck">
             <ThreeTopDeck
-            skin={skin}
-            isActive={isScreenFocused && isAppActive}
-            lutIndex={activeLutIndex}
-            lutCount={allLuts.length}
-            isManual={manual.isManual}
-            isRawSlideTop={isRawSlideTop}
-            onPressSliders={() => router.push('/settings')}
-            onToggleAutoManual={() => {
-              const next = !manual.isManual;
-              setManual((p) => ({
-                ...p,
-                isManual: next,
-                focusLocked: next ? p.focusLocked : false,
-                exposureLocked: next ? true : false,
-                wbLocked: next ? p.wbLocked : false,
-                exposureBias: next ? p.exposureBias : 0,
-              }));
-              setBlueMode(next ? 'shutter' : 'ev');
-              showToast(next ? 'MANUAL PRO MODE' : 'AUTO MODE');
-            }}
-            onLutIndexChange={(nextIdx) => {
-              const picked = allLuts[nextIdx];
-              if (picked) {
-                updateSettings({ activeLutId: picked.id });
-                showToast(`${picked.name.toUpperCase()} • ${Math.round(settings.lutIntensity * 100)}%`);
-              }
-            }}
-            onToggleRawSlide={(nextTop) => {
-              updateSettings({
-                captureFormat: nextTop ? 'raw_plus_graded' : 'graded_jpeg',
-              });
-              showToast(nextTop ? 'SUPERRAW .DNG + LUT' : 'GRADED .JPG');
-            }}
-          />
+              skin={skin}
+              isActive={isCameraActive}
+              lutIndex={activeLutIndex}
+              lutCount={allLuts.length}
+              isManual={manual.isManual}
+              isRawSlideTop={isRawSlideTop}
+              onPressSliders={handlePressSliders}
+              onToggleAutoManual={handleToggleAutoManual}
+              onLutIndexChange={handleLutIndexChange}
+              onToggleRawSlide={handleToggleRawSlide}
+            />
           </HardwareErrorBoundary>
         </View>
 
@@ -1151,22 +1251,17 @@ export default function CameraScreen() {
                     ref={skiaCameraRef}
                     style={StyleSheet.absoluteFill}
                     device={device}
-                    isActive={isScreenFocused && isAppActive}
+                    isActive={isCameraActive}
                     targetResolution={PREVIEW_RESOLUTION}
                     enablePreviewSizedOutputBuffers={true}
                     outputs={activeOutputs}
                     constraints={constraints}
                     zoom={zoom}
-                    exposure={
-                      manual.isManual && manual.exposureLocked ? undefined : manual.exposureBias
-                    }
-                    torchMode={torchOn && cameraPosition === 'back' && device.hasTorch ? 'on' : 'off'}
+                    exposure={targetExposure}
+                    torchMode={targetTorchMode}
                     onFrame={onFrame}
-                    onSessionConfigSelected={() => setSessionTick((t) => t + 1)}
-                    onError={(err) => {
-                      console.warn('Camera session error:', err);
-                      if (!rawSessionDisabled) setRawSessionDisabled(true);
-                    }}
+                    onSessionConfigSelected={handleSessionConfigSelected}
+                    onError={handleCameraError}
                   />
                 </HardwareErrorBoundary>
               ) : (
@@ -1465,31 +1560,27 @@ export default function CameraScreen() {
         <View style={styles.bottomDeck}>
           <HardwareErrorBoundary fallbackLabel="Bottom Hardware Deck">
             <ThreeBottomDeck
-            skin={skin}
-            isActive={isScreenFocused && isAppActive}
-            zoomLabel={zoomStops[currentZoomIndex]?.label ?? '1'}
-            zoomIndex={currentZoomIndex}
-            zoomCount={zoomStops.length}
-            latestThumb={latestThumb}
-            isCapturing={isCapturing}
-            countdown={countdown}
-            blueKey={blueMode}
-            blueValue={blueConfig.value}
-            blueMin={blueConfig.min}
-            blueMax={blueConfig.max}
-            blueStep={blueConfig.step}
-            onNextZoom={() => {
-              selectZoomStop((currentZoomIndex + 1) % zoomStops.length);
-            }}
-            onPrevZoom={() => {
-              selectZoomStop((currentZoomIndex - 1 + zoomStops.length) % zoomStops.length);
-            }}
-            onPressGallery={() => router.push('/gallery')}
-            onLongPressGallery={toggleCameraPosition}
-            onPressShutter={handleShutterPress}
-            onBlueChange={blueConfig.onChange}
-            onTapBlueMode={cycleBlueWheelMode}
-          />
+              skin={skin}
+              isActive={isCameraActive}
+              zoomLabel={zoomStops[currentZoomIndex]?.label ?? '1'}
+              zoomIndex={currentZoomIndex}
+              zoomCount={zoomStops.length}
+              latestThumb={latestThumb}
+              isCapturing={isCapturing}
+              countdown={countdown}
+              blueKey={blueMode}
+              blueValue={blueConfig.value}
+              blueMin={blueConfig.min}
+              blueMax={blueConfig.max}
+              blueStep={blueConfig.step}
+              onNextZoom={handleNextZoom}
+              onPrevZoom={handlePrevZoom}
+              onPressGallery={handlePressGallery}
+              onLongPressGallery={handleLongPressGallery}
+              onPressShutter={handlePressShutter}
+              onBlueChange={handleBlueChange}
+              onTapBlueMode={handleTapBlueMode}
+            />
           </HardwareErrorBoundary>
         </View>
 

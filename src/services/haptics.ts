@@ -1,5 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { Platform } from 'react-native';
+import { nbTactile } from '@/services/nbTactile';
 
 const IS_ANDROID = Platform.OS === 'android';
 
@@ -10,6 +11,7 @@ class HapticEngine {
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
+    nbTactile.setHapticEnabled(enabled);
   }
 
   private schedule(delayMs: number, fn: () => void): void {
@@ -21,6 +23,8 @@ class HapticEngine {
   /** Chunky toothed steel ratchet tick for the Yellow Horizontal LUT Gear Wheel. */
   lutDialTick(speed = 0): void {
     if (!this.enabled) return;
+    const speedNorm = Math.min(1, Math.abs(speed) / 0.45);
+    if (nbTactile.trigger('lut', speedNorm, false, true)) return;
     const now = Date.now();
     if (now - this.lastLutTickAt < 4) return;
     this.lastLutTickAt = now;
@@ -30,26 +34,18 @@ class HapticEngine {
       Haptics.impactAsync(
         fast ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Rigid,
       ).catch(() => {});
-      if (fast) {
-        this.schedule(8, () => {
-          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
-        });
-      }
       return;
     }
     Haptics.impactAsync(
       fast ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Rigid,
     ).catch(() => {});
-    if (fast) {
-      this.schedule(7, () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
-      });
-    }
   }
 
   /** Crisp precision steel caliper tick for the Blue Vertical Value Wheel & precision steppers. */
   vernierDialTick(speed = 0): void {
     if (!this.enabled) return;
+    const speedNorm = Math.min(1, Math.abs(speed) / 0.45);
+    if (nbTactile.trigger('vernier', speedNorm, false, true)) return;
     const now = Date.now();
     if (now - this.lastVernierTickAt < 4) return;
     this.lastVernierTickAt = now;
@@ -59,21 +55,11 @@ class HapticEngine {
       Haptics.impactAsync(
         fast ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Medium,
       ).catch(() => {});
-      if (fast) {
-        this.schedule(7, () => {
-          Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Clock_Tick).catch(() => {});
-        });
-      }
       return;
     }
     Haptics.impactAsync(
       fast ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Rigid,
     ).catch(() => {});
-    if (fast) {
-      this.schedule(7, () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
-      });
-    }
   }
 
   /** Backwards-compatible dial detent alias mapped to sharp mechanical tick. */
@@ -84,6 +70,7 @@ class HapticEngine {
   /** 2-beat cylindrical cam notch lock for the Red Lens Drum (0.5 / 1 / 2 / 5 / 8). */
   lensDrumSnap(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('drum', 0.6, false, true)) return;
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Confirm).catch(() => {});
       this.schedule(32, () => {
@@ -100,6 +87,7 @@ class HapticEngine {
   /** Snappy spring-dome press + rebound for circular Red Sliders button. */
   buttonPressRelease(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('switch', 0.4, false, true)) return;
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Keyboard_Press).catch(() => {});
       this.schedule(40, () => {
@@ -116,18 +104,21 @@ class HapticEngine {
   /** Tactile button press-in. */
   buttonDown(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('medium', 0.8, false, true)) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
   }
 
   /** Tactile button spring release. */
   buttonUp(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('switch', 0.3, false, true)) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
   }
 
   /** Distinct asymmetric feel for Auto <-> Manual Pro mode switching. */
   modeToggle(enteringManual: boolean): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger(enteringManual ? 'success' : 'switch', 0.7, false, true)) return;
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(
         enteringManual ? Haptics.AndroidHaptics.Toggle_On : Haptics.AndroidHaptics.Toggle_Off,
@@ -153,6 +144,7 @@ class HapticEngine {
   /** Asymmetric 2-stage mechanical travel clack for vertical Red Slide Switch (RAW+LUT / JPG). */
   slideSwitch(toTop: boolean): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('switch', toTop ? 0.8 : 0.4, false, true)) return;
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Drag_Start).catch(() => {});
       this.schedule(34, () => {
@@ -183,6 +175,7 @@ class HapticEngine {
   /** Full 3-stage focal-plane leaf shutter actuation (synced 24ms with WAV second curtain). */
   shutterActuate(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('shutter', 1.0, false, true)) return;
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Long_Press).catch(() => {});
       this.schedule(24, () => {
@@ -220,6 +213,7 @@ class HapticEngine {
   /** Crisp optic focus hunt -> lock confirmation settle. */
   focusLock(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('focus', 0.25, false, true)) return;
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Context_Click).catch(() => {});
       this.schedule(48, () => {
@@ -236,6 +230,7 @@ class HapticEngine {
   /** Double-thump DSLR mirror flip when swapping Front/Back sensor. */
   cameraFlip(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('drum', 0.8, false, true)) return;
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Confirm).catch(() => {});
       this.schedule(52, () => {
@@ -252,6 +247,7 @@ class HapticEngine {
   /** Mechanical end-stop knock when dialing past min/max manual bounds. */
   boundaryBump(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('boundary', 1.0, false, true)) return;
     if (IS_ANDROID) {
       Haptics.performAndroidHapticsAsync(Haptics.AndroidHaptics.Reject).catch(() => {});
       return;
@@ -264,16 +260,19 @@ class HapticEngine {
 
   lightImpact(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('vernier', 0.35, false, true)) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
   }
 
   mediumImpact(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('medium', 0.8, false, true)) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
   }
 
   error(): void {
     if (!this.enabled) return;
+    if (nbTactile.trigger('error', 1.0, false, true)) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
   }
 }

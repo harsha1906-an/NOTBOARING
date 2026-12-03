@@ -1,6 +1,7 @@
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import type { AudioPlayer } from 'expo-audio';
 import { File, Paths } from 'expo-file-system';
+import { nbTactile } from '@/services/nbTactile';
 import {
   generateBoundaryThudWav,
   generateDialTickWav,
@@ -65,23 +66,29 @@ class MechanicalSoundEngine {
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
+    nbTactile.setSoundEnabled(enabled);
   }
 
-  /** Pre-writes crisp WAV files to cache without eagerly allocating AVPlayers on camera boot. */
+  /** Pre-warms native NbTactile synthesizer, or pre-writes fallback WAVs if native module absent. */
   async init(): Promise<void> {
+    if (nbTactile.isAvailable()) {
+      nbTactile.warmUp();
+      this.wavReady = true;
+      return;
+    }
     if (this.wavReady) return;
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
       try {
-        const shutterFile = new File(Paths.cache, 'nb_shutter_v5.wav');
-        const dialFile = new File(Paths.cache, 'nb_dial_v5.wav');
-        const vernierFile = new File(Paths.cache, 'nb_vernier_v5.wav');
-        const drumFile = new File(Paths.cache, 'nb_drum_v5.wav');
-        const switchFile = new File(Paths.cache, 'nb_switch_v5.wav');
-        const boundaryFile = new File(Paths.cache, 'nb_boundary_v5.wav');
-        const advanceFile = new File(Paths.cache, 'nb_advance_v5.wav');
-        const focusFile = new File(Paths.cache, 'nb_focus_v5.wav');
+        const shutterFile = new File(Paths.cache, 'nb_shutter_v6.wav');
+        const dialFile = new File(Paths.cache, 'nb_dial_v6.wav');
+        const vernierFile = new File(Paths.cache, 'nb_vernier_v6.wav');
+        const drumFile = new File(Paths.cache, 'nb_drum_v6.wav');
+        const switchFile = new File(Paths.cache, 'nb_switch_v6.wav');
+        const boundaryFile = new File(Paths.cache, 'nb_boundary_v6.wav');
+        const advanceFile = new File(Paths.cache, 'nb_advance_v6.wav');
+        const focusFile = new File(Paths.cache, 'nb_focus_v6.wav');
 
         await Promise.all([
           shutterFile.write(generateShutterWav(1)),
@@ -113,9 +120,14 @@ class MechanicalSoundEngine {
     return this.initPromise;
   }
 
-  /** Lazily creates the pre-rewound audio pool before user interacts with dials. */
+  /** Lazily prepares zero-latency native engine (or fallback pre-rewound audio pool). */
   warmUp(): void {
-    if (!this.enabled || this.playersLoaded) return;
+    if (!this.enabled) return;
+    if (nbTactile.isAvailable()) {
+      nbTactile.warmUp();
+      return;
+    }
+    if (this.playersLoaded) return;
     if (!this.wavReady) {
       void this.init().then(() => {
         if (!this.playersLoaded && this.wavReady) {
@@ -217,16 +229,21 @@ class MechanicalSoundEngine {
   }
 
   playShutter(): void {
+    if (nbTactile.trigger('shutter', 0, true, false)) return;
     this.playFromBank(this.shutterBank, 1);
   }
 
-  /** Continuous velocity-pitched click (matches WebAudio 1450 + min(450, |v|*900)). */
+  /** Continuous velocity-pitched click (matches WebAudio 1450..1900Hz -> 110Hz). */
   playLutTick(speed = 0.15): void {
+    const speedNorm = Math.min(1, Math.abs(speed) / 0.45);
+    if (nbTactile.trigger('lut', speedNorm, true, false)) return;
     const boost = Math.min(0.28, Math.abs(speed) * 1.1);
     this.playFromBank(this.dialBank, 0.96 + boost);
   }
 
   playVernierTick(speed = 0.12): void {
+    const speedNorm = Math.min(1, Math.abs(speed) / 0.45);
+    if (nbTactile.trigger('vernier', speedNorm, true, false)) return;
     const boost = Math.min(0.26, Math.abs(speed) * 1.1);
     this.playFromBank(this.vernierBank, 0.98 + boost);
   }
@@ -236,10 +253,12 @@ class MechanicalSoundEngine {
   }
 
   playDrumNotch(): void {
+    if (nbTactile.trigger('drum', 0.5, true, false)) return;
     this.playFromBank(this.drumBank, 1);
   }
 
   playSwitch(): void {
+    if (nbTactile.trigger('switch', 0.4, true, false)) return;
     this.playFromBank(this.switchBank, 1);
   }
 
@@ -247,14 +266,17 @@ class MechanicalSoundEngine {
     const now = Date.now();
     if (now - this.lastBoundaryAt < 110) return;
     this.lastBoundaryAt = now;
+    if (nbTactile.trigger('boundary', 1, true, false)) return;
     this.playFromBank(this.boundaryBank, 1);
   }
 
   playFilmAdvance(): void {
+    if (nbTactile.trigger('advance', 0, true, false)) return;
     this.playFromBank(this.advanceBank, 1);
   }
 
   playFocusLock(): void {
+    if (nbTactile.trigger('focus', 0.2, true, false)) return;
     this.playFromBank(this.focusBank, 1);
   }
 }

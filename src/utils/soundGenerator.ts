@@ -83,52 +83,53 @@ export function generateShutterWav(variantSeed = 1): Uint8Array {
 }
 
 /**
- * Speed-pitched brass/ceramic ratchet click matching the Three.js WebAudio demo (`1450Hz -> 110Hz`).
- * `pitchTier` 0..3 scales base pitch when needed, or playbackRate scales tier 1 continuously.
+ * Speed-pitched brass/ceramic ratchet click matching the Three.js WebAudio demo (`1450..1900Hz -> 110Hz` in 22ms).
  */
 export function generateDialTickWav(pitchTier = 1): Uint8Array {
-  const durationSec = 0.036;
+  const durationSec = 0.028;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
 
-  const startHz = pitchTier === 1 ? 1450 : 1220 + pitchTier * 260;
+  const startHz = pitchTier === 1 ? 1450 : 1320 + pitchTier * 210;
   const endHz = 110;
   let phase = 0;
   const dt = 1 / SAMPLE_RATE;
+  const decayK = Math.log(0.32 / 0.001) / 0.026;
 
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    const freq = endHz * Math.pow(startHz / endHz, Math.max(0, 1 - t / 0.028));
+    const ratio = Math.min(1, t / 0.022);
+    const freq = startHz * Math.pow(endHz / startHz, ratio);
     phase += Math.PI * 2 * freq * dt;
-    const attack = Math.min(1, t / 0.0007);
-    const decay = Math.exp(-t * 128);
-    const tailFade = i > len - 96 ? (len - i) / 96 : 1;
-    out[i] = triangle(phase) * attack * decay * tailFade * 0.68;
+    const attack = Math.min(1, t / 0.00035);
+    const decay = Math.exp(-decayK * t);
+    const tailFade = i > len - 64 ? (len - i) / 64 : 1;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.56;
   }
   return encodeWavPcm16(out);
 }
 
 /**
- * Audible steel caliper vernier tick for the Blue Vertical Value Wheel (exposure/shutter/ISO).
- * Sized >= 38ms so AVPlayer/ExoPlayer hardware ramps output every single notch crisply.
+ * Crisp desktop-matched calibrated ratchet tick for the Blue Vertical Value Wheel (1520Hz -> 115Hz in 22ms).
  */
 export function generateVernierTickWav(): Uint8Array {
-  const durationSec = 0.038;
+  const durationSec = 0.028;
   const len = Math.floor(SAMPLE_RATE * durationSec);
   const out = new Float32Array(len);
 
   let phase = 0;
   const dt = 1 / SAMPLE_RATE;
+  const decayK = Math.log(0.3 / 0.001) / 0.026;
 
   for (let i = 0; i < len; i++) {
     const t = i / SAMPLE_RATE;
-    const freq = 185 * Math.pow(1950 / 185, Math.max(0, 1 - t / 0.026));
+    const ratio = Math.min(1, t / 0.022);
+    const freq = 1520 * Math.pow(115 / 1520, ratio);
     phase += Math.PI * 2 * freq * dt;
-    const attack = Math.min(1, t / 0.0007);
-    const decay = Math.exp(-t * 135);
-    const bodyClick = Math.sin(2 * Math.PI * 620 * t) * Math.exp(-t * 210) * 0.24;
-    const tailFade = i > len - 96 ? (len - i) / 96 : 1;
-    out[i] = (triangle(phase) * 0.78 + bodyClick) * attack * decay * tailFade * 0.66;
+    const attack = Math.min(1, t / 0.00035);
+    const decay = Math.exp(-decayK * t);
+    const tailFade = i > len - 64 ? (len - i) / 64 : 1;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.54;
   }
   return encodeWavPcm16(out);
 }

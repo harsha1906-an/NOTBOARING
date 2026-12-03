@@ -3,11 +3,9 @@ import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import * as THREE from 'three';
-import {
-  getChassisLightSnapshot,
-  subscribeChassisLight,
-} from '@/components/DynamicLightingChassis';
+import { getChassisLightSnapshot } from '@/components/DynamicLightingChassis';
 import { haptics } from '@/services/haptics';
+import { triggerNativeDetent } from '@/services/nbTactile';
 import { soundEngine } from '@/services/soundEngine';
 import type { CameraSkin } from '@/types/camera';
 import {
@@ -36,38 +34,90 @@ interface ThreeTopDeckProps {
 const TEETH = 28;
 const STEP_RAD = (Math.PI * 2) / TEETH;
 const MAX_VEL_RAD = STEP_RAD * 0.72;
-const MAX_DRAG_STEP_RAD = STEP_RAD * 2.2;
+const DRAG_RAD_PER_PX = 0.021;
+const DETENT_TRIGGER_RAD = STEP_RAD * 0.46;
 const PLATE_W = 6.95;
 const PLATE_H = 2.95;
 
-function syncTopDetents(engine: TopDeckEngine, speedHint: number): void {
+function emitLutStopFeedback(speedHint: number): void {
+  if (!triggerNativeDetent('lut', speedHint)) {
+    haptics.lutDialTick(speedHint);
+    soundEngine.playLutTick(speedHint);
+  }
+}
+
+function advanceTopDetents(engine: TopDeckEngine, deltaRad: number, speedHint: number): boolean {
   const sim = engine.sim;
   const p = engine.props;
   const maxIdx = Math.max(0, p.lutCount - 1);
-  const targetDetent = Math.max(0, Math.min(maxIdx, Math.round(sim.angle / STEP_RAD)));
-  if (targetDetent === sim.lastDetentIdx) return;
+  if (maxIdx <= 0) {
+    sim.dragOffsetRad = 0;
+    sim.angle = 0;
+    sim.velocity = 0;
+    return false;
+  }
 
-  const diff = targetDetent - sim.lastDetentIdx;
-  const dir = diff > 0 ? 1 : -1;
-  const clicks = Math.min(3, Math.abs(diff));
-  const clickSpeed = Math.max(Math.abs(speedHint), clicks * 0.16);
-  for (let i = 0; i < clicks; i++) {
-    const delayMs = i * 9;
-    if (delayMs === 0) {
-      haptics.lutDialTick(clickSpeed);
-      soundEngine.playLutTick(clickSpeed);
+  sim.dragOffsetRad += deltaRad;
+  let stepped = 0;
+  let hitBoundary = false;
+
+  while (sim.dragOffsetRad >= DETENT_TRIGGER_RAD) {
+    if (sim.lastDetentIdx < maxIdx) {
+      sim.lastDetentIdx += 1;
+      sim.dragOffsetRad -= STEP_RAD;
+      stepped += 1;
     } else {
-      setTimeout(() => {
-        haptics.lutDialTick(clickSpeed);
-        soundEngine.playLutTick(clickSpeed);
-      }, delayMs);
+      sim.dragOffsetRad = Math.min(sim.dragOffsetRad, STEP_RAD * 0.14);
+      sim.velocity = 0;
+      hitBoundary = true;
+      break;
     }
   }
-  sim.lastDetentIdx = sim.lastDetentIdx + dir * Math.abs(diff);
-  sim.needsSettle = true;
-  if (targetDetent !== p.lutIndex) {
-    p.onLutIndexChange(targetDetent);
+
+  while (sim.dragOffsetRad <= -DETENT_TRIGGER_RAD) {
+    if (sim.lastDetentIdx > 0) {
+      sim.lastDetentIdx -= 1;
+      sim.dragOffsetRad += STEP_RAD;
+      stepped += 1;
+    } else {
+      sim.dragOffsetRad = Math.max(sim.dragOffsetRad, -STEP_RAD * 0.14);
+      sim.velocity = 0;
+      hitBoundary = true;
+      break;
+    }
   }
+
+  if (stepped > 0) {
+    sim.atStopBoundary = false;
+    sim.lastCommittedAt = Date.now();
+    const clickSpeed = Math.max(Math.abs(speedHint), stepped * 0.14);
+    for (let i = 0; i < Math.min(4, stepped); i++) {
+      if (i === 0) {
+        emitLutStopFeedback(clickSpeed);
+      } else {
+        setTimeout(() => emitLutStopFeedback(clickSpeed), i * 10);
+      }
+    }
+    if (sim.lastDetentIdx !== p.lutIndex) {
+      p.onLutIndexChange(sim.lastDetentIdx);
+    }
+  }
+
+  if (hitBoundary) {
+    if (!sim.atStopBoundary) {
+      sim.atStopBoundary = true;
+      if (!triggerNativeDetent('boundary', 1)) {
+        haptics.boundaryBump();
+        soundEngine.playBoundaryThud();
+      }
+    }
+  } else if (sim.lastDetentIdx > 0 && sim.lastDetentIdx < maxIdx) {
+    sim.atStopBoundary = false;
+  }
+
+  const flex = Math.max(-STEP_RAD * 0.28, Math.min(STEP_RAD * 0.28, sim.dragOffsetRad * 0.58));
+  sim.targetAngle = sim.lastDetentIdx * STEP_RAD + flex;
+  return stepped > 0;
 }
 
 interface TopDeckEngine {
@@ -78,12 +128,14 @@ interface TopDeckEngine {
   dirtyFrames: number;
   sim: {
     angle: number;
+    targetAngle: number;
+    dragOffsetRad: number;
     velocity: number;
     dragging: boolean;
     draggingSlide: boolean;
     atStopBoundary: boolean;
-    needsSettle: boolean;
     lastDetentIdx: number;
+    lastCommittedAt: number;
     lastPanX: number;
     slidersPress: number;
     autoPress: number;
@@ -144,7 +196,7 @@ function hitTestTopDeck(
   return null;
 }
 
-export function ThreeTopDeck(props: ThreeTopDeckProps) {
+function TopDeckImpl(props: ThreeTopDeckProps) {
   const { skin, isManual } = props;
   const deckId = useId();
   const [layoutSize, setLayoutSize] = useState({ width: 360, height: 138 });
@@ -164,12 +216,14 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         dirtyFrames: 3,
         sim: {
           angle: clampedIdx * STEP_RAD,
+          targetAngle: clampedIdx * STEP_RAD,
+          dragOffsetRad: 0,
           velocity: 0,
           dragging: false,
           draggingSlide: false,
           atStopBoundary: false,
-          needsSettle: false,
           lastDetentIdx: clampedIdx,
+          lastCommittedAt: 0,
           lastPanX: 0,
           slidersPress: 0,
           autoPress: 0,
@@ -188,18 +242,25 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
     const engine = topEngines.get(deckId);
     if (!engine || engine.props.lutCount <= 0) return;
     const clampedIdx = Math.max(0, Math.min(engine.props.lutCount - 1, Math.round(props.lutIndex)));
-    // Only snap from outside (LUT drawer tap / settings) when engine isn't currently moving there
+    // Only snap from outside (LUT drawer tap / settings) when user is not actively operating the dial
     if (
       !engine.sim.dragging &&
       Math.abs(engine.sim.velocity) < 0.002 &&
+      Date.now() - engine.sim.lastCommittedAt > 180 &&
       engine.sim.lastDetentIdx !== clampedIdx
     ) {
       engine.sim.lastDetentIdx = clampedIdx;
+      engine.sim.dragOffsetRad = 0;
+      engine.sim.targetAngle = clampedIdx * STEP_RAD;
       engine.sim.angle = clampedIdx * STEP_RAD;
       engine.sim.velocity = 0;
       engine.sim.atStopBoundary = false;
+      engine.dirtyFrames = Math.max(engine.dirtyFrames, 2);
+      if (props.isActive) {
+        engine.glRefs?.scheduleLoop();
+      }
     }
-  }, [deckId, props.lutCount, props.lutIndex]);
+  }, [deckId, props.isActive, props.lutCount, props.lutIndex]);
 
   useEffect(() => {
     const engine = topEngines.get(deckId);
@@ -208,17 +269,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
     if (props.isActive) {
       engine.glRefs?.scheduleLoop();
     }
-  }, [deckId, props.isActive, props.isRawSlideTop, props.isManual, props.lutIndex, props.skin]);
-
-  useEffect(() => {
-    return subscribeChassisLight(() => {
-      const engine = topEngines.get(deckId);
-      if (engine?.props.isActive && engine.glRefs) {
-        engine.dirtyFrames = Math.max(engine.dirtyFrames, 2);
-        engine.glRefs.scheduleLoop();
-      }
-    });
-  }, [deckId]);
+  }, [deckId, props.isActive, props.isRawSlideTop, props.isManual, props.skin]);
 
   useEffect(() => {
     return () => {
@@ -356,11 +407,11 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
 
       const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
         depth: 0.56,
-        curveSegments: 24,
+        curveSegments: 10,
         bevelEnabled: true,
         bevelThickness: 0.09,
         bevelSize: 0.07,
-        bevelSegments: 6,
+        bevelSegments: 2,
       });
       plateGeo.translate(0, 0, -0.35);
       const plateMesh = new THREE.Mesh(plateGeo, chassisMat);
@@ -429,50 +480,30 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         const sim = curEngine.sim;
         const p = curEngine.props;
         const maxIdx = Math.max(0, p.lutCount - 1);
-        const minAngle = 0;
         const maxAngle = maxIdx * STEP_RAD;
 
         if (!sim.dragging) {
-          let next = sim.angle + sim.velocity;
-          if (next <= minAngle) {
-            if (sim.velocity < -0.02 && !sim.atStopBoundary) {
-              sim.atStopBoundary = true;
-              haptics.boundaryBump();
-              soundEngine.playBoundaryThud();
-            }
-            next = minAngle;
-            sim.velocity = 0;
-          } else if (next >= maxAngle) {
-            if (sim.velocity > 0.02 && !sim.atStopBoundary) {
-              sim.atStopBoundary = true;
-              haptics.boundaryBump();
-              soundEngine.playBoundaryThud();
-            }
-            next = maxAngle;
-            sim.velocity = 0;
+          if (Math.abs(sim.velocity) > 0.002) {
+            advanceTopDetents(curEngine, sim.velocity, sim.velocity);
+            sim.velocity *= 0.86;
           } else {
-            sim.atStopBoundary = false;
-            sim.velocity *= 0.9;
-            if (Math.abs(sim.velocity) < 0.12) {
-              const targetAngle = Math.max(
-                minAngle,
-                Math.min(maxAngle, Math.round(next / STEP_RAD) * STEP_RAD),
-              );
-              const diff = targetAngle - next;
-              sim.velocity += diff * 0.16;
-              sim.velocity *= 0.78;
-              if (sim.needsSettle && Math.abs(diff) < 0.004 && Math.abs(sim.velocity) < 0.004) {
-                sim.needsSettle = false;
-                next = targetAngle;
-                sim.velocity = 0;
-                haptics.lightImpact();
-              }
-            }
+            sim.velocity = 0;
+            sim.dragOffsetRad *= 0.65;
+            if (Math.abs(sim.dragOffsetRad) < 0.003) sim.dragOffsetRad = 0;
           }
-          sim.angle = next;
+          const restFlex = Math.max(
+            -STEP_RAD * 0.25,
+            Math.min(STEP_RAD * 0.25, sim.dragOffsetRad * 0.5),
+          );
+          sim.targetAngle = Math.max(0, Math.min(maxAngle, sim.lastDetentIdx * STEP_RAD + restFlex));
         }
 
-        syncTopDetents(curEngine, sim.velocity);
+        const angleDelta = sim.targetAngle - sim.angle;
+        sim.angle += angleDelta * (sim.dragging ? 0.62 : 0.42);
+        if (!sim.dragging && Math.abs(angleDelta) < 0.001 && Math.abs(sim.velocity) < 0.002) {
+          sim.angle = sim.lastDetentIdx * STEP_RAD;
+          sim.targetAngle = sim.angle;
+        }
 
         wheelHolder.rotation.y = sim.angle;
 
@@ -510,13 +541,12 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         curEngine.dirtyFrames = Math.max(0, curEngine.dirtyFrames - 1);
         const stillAnimating =
           sim.dragging ||
-          Math.abs(sim.velocity) > 0.0008 ||
-          sim.needsSettle ||
+          Math.abs(sim.velocity) > 0.002 ||
+          Math.abs(angleDelta) > 0.002 ||
+          Math.abs(sim.dragOffsetRad) > 0.004 ||
           sim.slidersPress > 0.004 ||
           sim.autoPress > 0.004 ||
           Math.abs(slideDelta) > 0.002 ||
-          Math.abs(lightDx) > 0.004 ||
-          Math.abs(lightDy) > 0.004 ||
           curEngine.dirtyFrames > 0;
         if (stillAnimating && curEngine.mounted) {
           curEngine.rafId = requestAnimationFrame(renderLoop);
@@ -562,7 +592,7 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
   const gesture = useMemo(() => {
     const pan = Gesture.Pan()
       .runOnJS(true)
-      .minDistance(6)
+      .minDistance(2)
       .onBegin((e) => {
         const engine = topEngines.get(deckId);
         if (!engine) return;
@@ -587,11 +617,13 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         const engine = topEngines.get(deckId);
         if (!engine) return;
         if (engine.sim.draggingSlide) {
-          if (Math.abs(e.translationY) > 14) {
+          if (Math.abs(e.translationY) > 12) {
             const wantTop = e.translationY < 0;
             if (wantTop !== engine.props.isRawSlideTop) {
-              haptics.slideSwitch(wantTop);
-              soundEngine.playSwitch();
+              if (!triggerNativeDetent('switch', wantTop ? 0.8 : 0.4)) {
+                haptics.slideSwitch(wantTop);
+                soundEngine.playSwitch();
+              }
               engine.props.onToggleRawSlide(wantTop);
             }
           }
@@ -601,25 +633,9 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         engine.glRefs?.scheduleLoop();
         const dx = e.x - engine.sim.lastPanX;
         engine.sim.lastPanX = e.x;
-        const maxAngle = Math.max(0, engine.props.lutCount - 1) * STEP_RAD;
-        const rawDelta = dx * 0.013;
-        const delta = Math.max(-MAX_DRAG_STEP_RAD, Math.min(MAX_DRAG_STEP_RAD, rawDelta));
-        const nextAngle = engine.sim.angle + delta;
-        if (nextAngle <= 0 || nextAngle >= maxAngle) {
-          engine.sim.angle = Math.max(0, Math.min(maxAngle, nextAngle));
-          engine.sim.velocity = 0;
-          syncTopDetents(engine, delta);
-          if (!engine.sim.atStopBoundary) {
-            engine.sim.atStopBoundary = true;
-            haptics.boundaryBump();
-            soundEngine.playBoundaryThud();
-          }
-        } else {
-          engine.sim.atStopBoundary = false;
-          engine.sim.angle = nextAngle;
-          engine.sim.velocity = Math.max(-MAX_VEL_RAD, Math.min(MAX_VEL_RAD, delta * 0.65));
-          syncTopDetents(engine, delta);
-        }
+        if (Math.abs(dx) < 0.05) return;
+        const rawDelta = dx * DRAG_RAD_PER_PX;
+        advanceTopDetents(engine, rawDelta, rawDelta);
       })
       .onEnd((e) => {
         const engine = topEngines.get(deckId);
@@ -628,9 +644,12 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         engine.glRefs?.scheduleLoop();
         if (engine.sim.dragging) {
           engine.sim.dragging = false;
-          const flick = Math.max(-MAX_VEL_RAD, Math.min(MAX_VEL_RAD, e.velocityX * 0.00016));
-          if (Math.abs(flick) > Math.abs(engine.sim.velocity)) {
-            engine.sim.velocity = flick;
+          // Only coast after an explicit fast flick; deliberate hold-and-rotate stops lock cleanly onto current tooth
+          if (!engine.sim.atStopBoundary && Math.abs(e.velocityX) >= 260) {
+            engine.sim.velocity = Math.max(-MAX_VEL_RAD, Math.min(MAX_VEL_RAD, e.velocityX * 0.00018));
+          } else {
+            engine.sim.velocity = 0;
+            engine.sim.dragOffsetRad = 0;
           }
         }
         engine.sim.draggingSlide = false;
@@ -655,18 +674,24 @@ export function ThreeTopDeck(props: ThreeTopDeckProps) {
         const hit = hitTestTopDeck(engine, e.x, e.y);
         if (hit === 'sliders') {
           engine.sim.slidersPress = 1;
-          haptics.buttonPressRelease();
-          soundEngine.playSwitch();
+          if (!triggerNativeDetent('switch', 0.4)) {
+            haptics.buttonPressRelease();
+            soundEngine.playSwitch();
+          }
           engine.props.onPressSliders();
         } else if (hit === 'auto') {
           engine.sim.autoPress = 1;
-          haptics.modeToggle(!engine.props.isManual);
-          soundEngine.playSwitch();
+          if (!triggerNativeDetent(engine.props.isManual ? 'switch' : 'success', 0.7)) {
+            haptics.modeToggle(!engine.props.isManual);
+            soundEngine.playSwitch();
+          }
           engine.props.onToggleAutoManual();
         } else if (hit === 'slide') {
           const nextTop = !engine.props.isRawSlideTop;
-          haptics.slideSwitch(nextTop);
-          soundEngine.playSwitch();
+          if (!triggerNativeDetent('switch', nextTop ? 0.8 : 0.4)) {
+            haptics.slideSwitch(nextTop);
+            soundEngine.playSwitch();
+          }
           engine.props.onToggleRawSlide(nextTop);
         }
       });
@@ -706,3 +731,5 @@ const styles = StyleSheet.create({
     height: '100%',
   },
 });
+
+export const ThreeTopDeck = React.memo(TopDeckImpl);

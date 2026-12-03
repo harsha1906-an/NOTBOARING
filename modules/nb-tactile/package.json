@@ -1,0 +1,6 @@
+{
+  "name": "nb-tactile",
+  "version": "1.0.0",
+  "description": "Zero-latency WebAudio-matched PCM synthesizer and synchronized hardware haptics for !Camera.",
+  "private": true
+}

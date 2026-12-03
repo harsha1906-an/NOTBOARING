@@ -152,7 +152,7 @@ export function build3DCapCylinder(
 ): { group: THREE.Group; capMesh: THREE.Mesh | null } {
   const group = new THREE.Group();
   const bevelR = Math.min(bevelRadius, radius * 0.35);
-  const bevelSteps = 12;
+  const bevelSteps = 6;
   const halfH = height / 2;
 
   const pts: THREE.Vector2[] = [
@@ -168,7 +168,7 @@ export function build3DCapCylinder(
   }
   pts.push(new THREE.Vector2(0, halfH));
 
-  const bodyGeo = new THREE.LatheGeometry(pts, 36);
+  const bodyGeo = new THREE.LatheGeometry(pts, 22);
   bodyGeo.computeVertexNormals();
   const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
   bodyMesh.rotation.x = Math.PI / 2;
@@ -176,7 +176,7 @@ export function build3DCapCylinder(
 
   let capMesh: THREE.Mesh | null = null;
   if (topMat && topMat !== bodyMat) {
-    const capGeo = new THREE.CircleGeometry(radius - bevelR * 1.04, 32);
+    const capGeo = new THREE.CircleGeometry(radius - bevelR * 1.04, 22);
     capMesh = new THREE.Mesh(capGeo, topMat);
     capMesh.position.z = halfH + 0.002;
     group.add(capMesh);
@@ -210,7 +210,7 @@ export function buildCrispGearGeometry(
     bevelEnabled: true,
     bevelThickness: 0.045,
     bevelSize: 0.035,
-    bevelSegments: 2,
+    bevelSegments: 1,
     curveSegments: 1,
   });
   geo.translate(0, 0, -thickness / 2);
