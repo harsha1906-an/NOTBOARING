@@ -1,7 +1,33 @@
-import { Skia, SkiaPictureView, type SkCanvas, type SkImage, type SkPaint, type SkPictureRecorder, type SkSurface } from '@shopify/react-native-skia';
+import {
+  Skia,
+  SkiaPictureView,
+  type SkCanvas,
+  type SkImage,
+  type SkPaint,
+  type SkPictureRecorder,
+  type SkSurface,
+} from '@shopify/react-native-skia';
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
-import { type LayoutChangeEvent, StyleSheet, View, type ViewProps } from 'react-native';
-import { type CameraController, type CameraDevice, type CameraOrientation, type CameraOutput, type CameraSessionConfig, type Constraint, type FocusOptions, type Frame, type OrientationSource, type Point, type Size, type TorchMode, useCamera, useFrameOutput, useOrientation, VisionCamera } from 'react-native-vision-camera';
+import { type LayoutChangeEvent, Platform, StyleSheet, View, type ViewProps } from 'react-native';
+import {
+  type CameraController,
+  type CameraDevice,
+  type CameraOrientation,
+  type CameraOutput,
+  type CameraSessionConfig,
+  type Constraint,
+  type FocusOptions,
+  type Frame,
+  type OrientationSource,
+  type Point,
+  type Size,
+  type TargetVideoPixelFormat,
+  type TorchMode,
+  useCamera,
+  useFrameOutput,
+  useOrientation,
+  VisionCamera,
+} from 'react-native-vision-camera';
 import { createSynchronizable, scheduleOnRN } from 'react-native-worklets';
 
 export interface StableSkiaOnFrameState {
@@ -35,11 +61,17 @@ export interface StableSkiaCameraProps {
   onError?: (error: unknown) => void;
 }
 
+const DEFAULT_PIXEL_FORMAT: TargetVideoPixelFormat = Platform.select<TargetVideoPixelFormat>({
+  ios: 'yuv',
+  android: 'native',
+}) ?? 'native';
+
 function getSkiaViewApi() {
   return (
     globalThis as unknown as {
       SkiaViewApi?: {
         setJsiProperty: <T>(nativeId: number, name: string, value: T) => void;
+        size?: (nativeId: number) => { width: number; height: number };
       };
     }
   ).SkiaViewApi;
@@ -68,7 +100,7 @@ function transformViewPointToCamera(
   orientation: CameraOrientation,
   isMirrored: boolean,
 ): Point {
-  let result = isMirrored
+  const result = isMirrored
     ? { x: 1 - normalizedPoint.x, y: normalizedPoint.y }
     : normalizedPoint;
 
@@ -113,12 +145,11 @@ function getOrCreateWorkletSurface(width: number, height: number): SkSurface {
 }
 
 /**
- * Drop-in replacement for VisionCamera's SkiaCamera that renders straight into a
- * SkiaPictureView via SkiaViewApi instead of pushing SkImage frames through a
- * Reanimated SharedValue (which leaks externalMemoryPressure & churns the UI
- * Hermes worklet runtime into OOM on iOS).
+ * Drop-in replacement for VisionCamera's SkiaCamera that renders directly into
+ * SkiaPictureView via SkiaViewApi without pushing SkImage textures through a
+ * Reanimated SharedValue (eliminating UI WorkletRuntime Hermes OOM on iOS).
  */
-export function StableSkiaCamera({
+function StableSkiaCameraImpl({
   ref,
   style,
   device,
@@ -139,6 +170,7 @@ export function StableSkiaCamera({
   const layoutSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const recorderRef = useRef<SkPictureRecorder | null>(null);
   const paintRef = useRef<SkPaint | null>(null);
+  const isMountedRef = useRef(true);
 
   const lastFrameOrientation = useMemo(
     () => createSynchronizable<CameraOrientation | undefined>(undefined),
@@ -148,8 +180,12 @@ export function StableSkiaCamera({
     () => createSynchronizable<boolean | undefined>(undefined),
     [],
   );
-  const previewBusySync = useMemo(() => createSynchronizable<boolean>(false), []);
-  const lastPreviewMsSync = useMemo(() => createSynchronizable<number>(0), []);
+  // Timestamp (ms) of in-flight RN preview commit; 0 = idle. Auto-expires after 120ms so preview can never deadlock.
+  const inFlightSinceSync = useMemo(() => createSynchronizable<number>(0), []);
+
+  useEffect(() => {
+    inFlightSinceSync.setBlocking(0);
+  }, [device, inFlightSinceSync, isActive]);
 
   const updatePreviewFrame = useCallback(
     (newImage: SkImage) => {
@@ -165,11 +201,26 @@ export function StableSkiaCamera({
       };
 
       try {
+        if (!isMountedRef.current) return;
         const view = pictureViewRef.current;
-        const { width: vw, height: vh } = layoutSizeRef.current;
-        if (!view || vw <= 0 || vh <= 0) {
+        if (!view) return;
+
+        const viewApi = getSkiaViewApi();
+        if (!viewApi) return;
+
+        let { width: vw, height: vh } = layoutSizeRef.current;
+        if ((vw <= 0 || vh <= 0) && viewApi.size) {
+          const nativeSize = viewApi.size(view.nativeId);
+          if (nativeSize.width > 0 && nativeSize.height > 0) {
+            vw = nativeSize.width;
+            vh = nativeSize.height;
+            layoutSizeRef.current = { width: vw, height: vh };
+          }
+        }
+        if (vw <= 0 || vh <= 0) {
           return;
         }
+
         const iw = newImage.width();
         const ih = newImage.height();
         if (iw <= 0 || ih <= 0) {
@@ -193,51 +244,43 @@ export function StableSkiaCamera({
           sy = (ih - sh) * 0.5;
         }
 
-        const canvas = rec.beginRecording({ x: 0, y: 0, width: vw, height: vh });
+        const canvas = rec.beginRecording();
         canvas.drawImageRect(
           newImage,
           { x: sx, y: sy, width: sw, height: sh },
           { x: 0, y: 0, width: vw, height: vh },
           drawPaint,
-          true,
+          false,
         );
         const picture = rec.finishRecordingAsPicture();
 
-        // Dispose JsiSkImage on RN immediately after SkPicture retains C++ sk_sp<SkImage>
+        // Free JS wrapper + externalMemoryPressure immediately while SkPicture holds C++ sk_sp<SkImage>
         disposeImageOnce();
 
-        getSkiaViewApi()?.setJsiProperty(view.nativeId, 'picture', picture);
+        viewApi.setJsiProperty(view.nativeId, 'picture', picture);
         picture.dispose();
       } catch {
         // Ignore transient unmount/layout frame
       } finally {
         disposeImageOnce();
-        previewBusySync.setBlocking(false);
+        inFlightSinceSync.setBlocking(0);
       }
     },
-    [previewBusySync],
+    [inFlightSinceSync],
   );
 
-  const frameOutput = useFrameOutput({
-    pixelFormat: 'native',
-    dropFramesWhileBusy: true,
-    allowDeferredStart: false,
-    enablePhysicalBufferRotation: false,
-    enablePreviewSizedOutputBuffers,
-    targetResolution,
-    onFrame: (frame) => {
+  const workletOnFrame = useCallback(
+    (frame: Frame) => {
       'worklet';
-      const nowMs = globalThis.performance?.now ? globalThis.performance.now() : Date.now();
-      const busy = previewBusySync.getDirty();
-      const elapsed = nowMs - lastPreviewMsSync.getDirty();
+      const nowMs = Date.now();
 
       const render = (onDraw: (state: StableSkiaOnFrameState) => void) => {
-        // Drop backpressured or >24fps frames so only 1 snapshot is ever in flight
-        if (busy || (elapsed >= 0 && elapsed < 40)) {
+        const since = inFlightSinceSync.getDirty();
+        // Skip only when RN still has a recent (<120ms) preview commit in flight
+        if (since > 0 && nowMs - since >= 0 && nowMs - since < 120) {
           return;
         }
-        previewBusySync.setBlocking(true);
-        lastPreviewMsSync.setBlocking(nowMs);
+        inFlightSinceSync.setBlocking(nowMs);
 
         let nativeBuffer: ReturnType<Frame['getNativeBuffer']> | undefined;
         let frameTexture: SkImage | undefined;
@@ -284,8 +327,8 @@ export function StableSkiaCamera({
 
           lastFrameOrientation.setBlocking(frame.orientation);
           lastFrameIsMirrored.setBlocking(frame.isMirrored);
-          scheduledToRN = true;
           scheduleOnRN(updatePreviewFrame, snapshotCpuCopy);
+          scheduledToRN = true;
         } catch {
           // Keep preview loop alive on transient frame/GPU error
         } finally {
@@ -293,13 +336,29 @@ export function StableSkiaCamera({
           frameTexture?.dispose();
           nativeBuffer?.release();
           if (!scheduledToRN) {
-            previewBusySync.setBlocking(false);
+            inFlightSinceSync.setBlocking(0);
           }
         }
       };
 
       onFrame(frame, render);
     },
+    [
+      inFlightSinceSync,
+      lastFrameIsMirrored,
+      lastFrameOrientation,
+      onFrame,
+      updatePreviewFrame,
+    ],
+  );
+
+  const frameOutput = useFrameOutput({
+    pixelFormat: DEFAULT_PIXEL_FORMAT,
+    dropFramesWhileBusy: true,
+    allowDeferredStart: false,
+    enablePreviewSizedOutputBuffers,
+    targetResolution,
+    onFrame: workletOnFrame,
   });
 
   const isFront =
@@ -321,8 +380,7 @@ export function StableSkiaCamera({
     onError,
   });
 
-  const otherOutputsOrientation =
-    useOrientation(orientationSource) ?? 'up';
+  const otherOutputsOrientation = useOrientation(orientationSource) ?? 'up';
   const skiaFrameOutputOrientation = useOrientation('interface') ?? 'up';
 
   useEffect(() => {
@@ -333,8 +391,10 @@ export function StableSkiaCamera({
   }, [frameOutput, otherOutputsOrientation, outputs, skiaFrameOutputOrientation]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     const view = pictureViewRef.current;
     return () => {
+      isMountedRef.current = false;
       try {
         if (view) {
           getSkiaViewApi()?.setJsiProperty(view.nativeId, 'picture', null);
@@ -416,7 +476,7 @@ export function StableSkiaCamera({
   }, []);
 
   return (
-    <View style={style} onLayout={handleLayout}>
+    <View style={style} collapsable={false} onLayout={handleLayout}>
       <SkiaPictureView
         ref={pictureViewRef}
         style={StyleSheet.absoluteFill}
@@ -425,3 +485,5 @@ export function StableSkiaCamera({
     </View>
   );
 }
+
+export const StableSkiaCamera = React.memo(StableSkiaCameraImpl);
