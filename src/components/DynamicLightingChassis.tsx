@@ -54,23 +54,22 @@ export function DynamicLightingChassis({ skin, children }: DynamicLightingChassi
     Accelerometer.isAvailableAsync()
       .then((available) => {
         if (!available) return;
-        Accelerometer.setUpdateInterval(100);
+        Accelerometer.setUpdateInterval(180);
         sub = Accelerometer.addListener(({ x, y }) => {
           const cx = Math.max(-1, Math.min(1, x));
           const cy = Math.max(-1, Math.min(1, y));
           const nx = -0.45 + cx * 0.55;
           const ny = 0.72 - cy * 0.45;
           if (
-            Math.abs(nx - liveLightSnapshot.x) < 0.02 &&
-            Math.abs(ny - liveLightSnapshot.y) < 0.02
+            Math.abs(nx - liveLightSnapshot.x) < 0.06 &&
+            Math.abs(ny - liveLightSnapshot.y) < 0.06
           ) {
             return;
           }
-          tiltX.set(withSpring(cx, { damping: 20, stiffness: 130 }));
-          tiltY.set(withSpring(cy, { damping: 20, stiffness: 130 }));
+          tiltX.set(withSpring(cx, { damping: 24, stiffness: 120 }));
+          tiltY.set(withSpring(cy, { damping: 24, stiffness: 120 }));
           liveLightSnapshot.x = nx;
           liveLightSnapshot.y = ny;
-          lightVecSV.set({ x: nx, y: ny });
           lightListeners.forEach((cb) => cb());
         });
       })

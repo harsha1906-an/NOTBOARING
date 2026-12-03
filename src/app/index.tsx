@@ -32,7 +32,7 @@ import {
   useCameraPermission,
   usePhotoOutput,
 } from 'react-native-vision-camera';
-import { SkiaCamera, type SkiaCameraRef } from 'react-native-vision-camera-skia';
+import { StableSkiaCamera, type StableSkiaCameraRef } from '@/components/StableSkiaCamera';
 import { createSynchronizable } from 'react-native-worklets';
 import { DynamicLightingChassis } from '@/components/DynamicLightingChassis';
 import { HardwareErrorBoundary } from '@/components/HardwareErrorBoundary';
@@ -128,7 +128,7 @@ export default function CameraScreen() {
   }, []);
 
   const device = useCameraDevice(cameraPosition);
-  const skiaCameraRef = useRef<SkiaCameraRef>(null);
+  const skiaCameraRef = useRef<StableSkiaCameraRef>(null);
 
   const [flashMode] = useState<FlashMode>('off');
   const [zoom, setZoom] = useState(1);
@@ -945,7 +945,7 @@ export default function CameraScreen() {
             <View style={styles.viewfinderInner}>
               {device ? (
                 <HardwareErrorBoundary fallbackLabel="Viewfinder Sensor">
-                  <SkiaCamera
+                  <StableSkiaCamera
                     ref={skiaCameraRef}
                     style={StyleSheet.absoluteFill}
                     device={device}
@@ -960,7 +960,6 @@ export default function CameraScreen() {
                     }
                     torchMode="off"
                     onFrame={onFrame}
-                    warnIfRenderSkipped={false}
                     onSessionConfigSelected={() => setSessionTick((t) => t + 1)}
                     onError={(err) => {
                       console.warn('Camera session error:', err);
