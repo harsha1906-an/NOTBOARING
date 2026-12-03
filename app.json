@@ -62,7 +62,8 @@
       ],
       "expo-document-picker",
       "expo-image",
-      "expo-asset"
+      "expo-asset",
+      "./plugins/withAndroidMinSdk26"
     ]
   }
 }

@@ -18,11 +18,21 @@ Pod::Spec.new do |s|
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'
-  s.frameworks = 'AVFoundation', 'UIKit'
+  s.dependency 'ExpoModulesJSI'
+  s.dependency 'React-Core'
+  s.dependency 'React-jsi'
+  s.dependency 'ReactCommon/turbomodule/core'
+  s.frameworks = 'AVFoundation', 'UIKit', 'Metal', 'CoreVideo', 'CoreImage', 'QuartzCore'
 
-  s.source_files = "**/*.{h,m,swift}"
+  s.source_files = "**/*.{h,m,mm,swift,cpp}"
+  s.public_header_files = 'NbFrameBridge.h'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
-    'SWIFT_COMPILATION_MODE' => 'wholemodule'
+    'SWIFT_COMPILATION_MODE' => 'wholemodule',
+    'CLANG_CXX_LANGUAGE_STANDARD' => 'c++20'
   }
+
+  if defined?(install_modules_dependencies)
+    install_modules_dependencies(s)
+  end
 end

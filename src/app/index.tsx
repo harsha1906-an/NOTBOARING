@@ -37,6 +37,7 @@ import {
 } from 'react-native-vision-camera';
 import { StableSkiaCamera, type StableSkiaCameraRef } from '@/components/StableSkiaCamera';
 import { createSynchronizable } from 'react-native-worklets';
+import { encodeUint8ToBase64, type NbLutPreviewNativeProps } from '@/services/nbPreview';
 import { DynamicLightingChassis } from '@/components/DynamicLightingChassis';
 import { HardwareErrorBoundary } from '@/components/HardwareErrorBoundary';
 import { PolaroidReviewModal } from '@/components/PolaroidReviewModal';
@@ -95,8 +96,9 @@ interface WorkletRenderParams {
 }
 
 const lutRgbaModuleCache = new Map<string, number[]>();
+const lutBase64ModuleCache = new Map<string, string>();
 
-const PREVIEW_RESOLUTION = { width: 640, height: 480 };
+const PREVIEW_RESOLUTION = { width: 1280, height: 960 };
 
 export default function CameraScreen() {
   const {
@@ -268,20 +270,27 @@ export default function CameraScreen() {
 
   const constraints = useMemo<Constraint[]>(
     () => [
-      { fps: 30 },
+      { fps: 60 },
+      { resolutionBias: jpegOutput },
       { videoStabilizationMode: 'off' },
       { previewStabilizationMode: 'off' },
     ],
-    [],
+    [jpegOutput],
   );
 
-  // Cross-runtime Synchronizable for VisionCamera Worklet (avoids Reanimated SharedValue SkImage issues)
-  const lutRgbaCache = useMemo(() => {
-    const cached = lutRgbaModuleCache.get(activeLut.id);
-    if (cached) return cached;
-    const built = lutPresetToRgbaArray(activeLut);
-    lutRgbaModuleCache.set(activeLut.id, built);
-    return built;
+  // Cross-runtime Synchronizable for VisionCamera Worklet + cached Base64 strip for native GPU LUT
+  const { lutRgbaCache, lutBase64Cache } = useMemo(() => {
+    let rgba = lutRgbaModuleCache.get(activeLut.id);
+    if (!rgba) {
+      rgba = lutPresetToRgbaArray(activeLut);
+      lutRgbaModuleCache.set(activeLut.id, rgba);
+    }
+    let b64 = lutBase64ModuleCache.get(activeLut.id);
+    if (!b64) {
+      b64 = encodeUint8ToBase64(new Uint8Array(rgba));
+      lutBase64ModuleCache.set(activeLut.id, b64);
+    }
+    return { lutRgbaCache: rgba, lutBase64Cache: b64 };
   }, [activeLut]);
 
   const lutVersionRef = useRef(0);
@@ -311,17 +320,8 @@ export default function CameraScreen() {
     [manual.aperture, manual.isManual],
   );
 
-  // Sync LUT rgba bytes & live GPU optical parameters to VisionCamera worklet
-  const lastSyncedLutIdRef = useRef<string>('');
-  useEffect(() => {
-    const lutChanged = lastSyncedLutIdRef.current !== activeLut.id;
-    if (lutChanged) {
-      lastSyncedLutIdRef.current = activeLut.id;
-      lutVersionRef.current += 1;
-    }
-
-    const ctrl = skiaCameraRef.current?.controller;
-    const hwSupportsExposureLock = Boolean(ctrl?.device?.supportsExposureLocking);
+  const hwSupportsExposureLock = Boolean(device?.supportsExposureLocking);
+  const { computedWarmth, computedExposureTrim } = useMemo(() => {
     const wbWarmth = manual.wbLocked ? (manual.wbTemperature - 5500) / 3000 : 0;
 
     // On devices without hardware ISO/shutter locking, drive exposureTrim from Shutter+ISO+Aperture stops
@@ -332,14 +332,68 @@ export default function CameraScreen() {
       gpuExposureTrim = (isoEv + shutterEv + apertureEvDelta) * 0.65;
     }
 
+    return {
+      computedWarmth: manual.warmthAdjust + wbWarmth * 0.45,
+      computedExposureTrim: gpuExposureTrim,
+    };
+  }, [
+    apertureEvDelta,
+    hwSupportsExposureLock,
+    manual.exposureLocked,
+    manual.isManual,
+    manual.iso,
+    manual.shutterSpeed,
+    manual.warmthAdjust,
+    manual.wbLocked,
+    manual.wbTemperature,
+  ]);
+
+  const nativeGpuParams = useMemo<Omit<NbLutPreviewNativeProps, 'style' | 'mirror'>>(
+    () => ({
+      lutBase64: lutBase64Cache,
+      lutSize: activeLut.size,
+      lutIntensity: settings.lutIntensity,
+      warmth: computedWarmth,
+      contrast: manual.contrastAdjust,
+      exposureTrim: computedExposureTrim,
+      apertureBlur,
+      vignetteStrength,
+      grainAmount: settings.filmGrain,
+      showPeaking: settings.focusPeaking,
+      showZebras: settings.zebraStripes,
+    }),
+    [
+      activeLut.size,
+      apertureBlur,
+      computedExposureTrim,
+      computedWarmth,
+      lutBase64Cache,
+      manual.contrastAdjust,
+      settings.filmGrain,
+      settings.focusPeaking,
+      settings.lutIntensity,
+      settings.zebraStripes,
+      vignetteStrength,
+    ],
+  );
+
+  // Sync LUT rgba bytes & live GPU optical parameters to VisionCamera worklet (Skia fallback)
+  const lastSyncedLutIdRef = useRef<string>('');
+  useEffect(() => {
+    const lutChanged = lastSyncedLutIdRef.current !== activeLut.id;
+    if (lutChanged) {
+      lastSyncedLutIdRef.current = activeLut.id;
+      lutVersionRef.current += 1;
+    }
+
     renderParamsSync.setBlocking({
       lutVersion: lutVersionRef.current,
       lutSize: activeLut.size,
       lutRgba: lutChanged ? lutRgbaCache : renderParamsSync.getBlocking().lutRgba,
       lutIntensity: settings.lutIntensity,
-      warmth: manual.warmthAdjust + wbWarmth * 0.45,
+      warmth: computedWarmth,
       contrast: manual.contrastAdjust,
-      exposureTrim: gpuExposureTrim,
+      exposureTrim: computedExposureTrim,
       apertureBlur,
       vignetteStrength,
       grain: settings.filmGrain,
@@ -351,16 +405,10 @@ export default function CameraScreen() {
     activeLut.id,
     activeLut.size,
     apertureBlur,
-    apertureEvDelta,
+    computedExposureTrim,
+    computedWarmth,
     lutRgbaCache,
     manual.contrastAdjust,
-    manual.exposureLocked,
-    manual.isManual,
-    manual.iso,
-    manual.shutterSpeed,
-    manual.warmthAdjust,
-    manual.wbLocked,
-    manual.wbTemperature,
     renderParamsSync,
     settings.filmGrain,
     settings.focusPeaking,
@@ -382,9 +430,9 @@ export default function CameraScreen() {
       if (!manual.isManual) {
         if (wasManualRef.current) {
           wasManualRef.current = false;
-          ctrl.resetFocus().catch(() => {});
+          ctrl.resetFocus().catch(() => { });
           if (ctrl.device.supportsExposureBias) {
-            ctrl.setExposureBias(0).catch(() => {});
+            ctrl.setExposureBias(0).catch(() => { });
           }
         }
         return;
@@ -393,24 +441,24 @@ export default function CameraScreen() {
       wasManualRef.current = true;
 
       if (manual.focusLocked && ctrl.device.supportsFocusLocking) {
-        ctrl.setFocusLocked(Math.max(0, Math.min(1, manual.focusPosition))).catch(() => {});
+        ctrl.setFocusLocked(Math.max(0, Math.min(1, manual.focusPosition))).catch(() => { });
       }
 
       if (manual.exposureLocked && ctrl.device.supportsExposureLocking) {
         const clamped = clampManualExposureForDevice(manual.shutterSpeed, manual.iso, ctrl);
-        ctrl.setExposureLocked(clamped.duration, clamped.iso).catch(() => {});
+        ctrl.setExposureLocked(clamped.duration, clamped.iso).catch(() => { });
       } else if (ctrl.device.supportsExposureBias) {
         const bias = manual.exposureLocked
           ? computeFallbackExposureBias(
-              manual,
-              ctrl.device.minExposureBias,
-              ctrl.device.maxExposureBias,
-            )
+            manual,
+            ctrl.device.minExposureBias,
+            ctrl.device.maxExposureBias,
+          )
           : Math.max(
-              ctrl.device.minExposureBias,
-              Math.min(ctrl.device.maxExposureBias, manual.exposureBias),
-            );
-        ctrl.setExposureBias(bias).catch(() => {});
+            ctrl.device.minExposureBias,
+            Math.min(ctrl.device.maxExposureBias, manual.exposureBias),
+          );
+        ctrl.setExposureBias(bias).catch(() => { });
       }
 
       if (manual.wbLocked && ctrl.device.supportsWhiteBalanceLocking) {
@@ -419,7 +467,7 @@ export default function CameraScreen() {
             temperature: manual.wbTemperature,
             tint: manual.wbTint,
           });
-          ctrl.setWhiteBalanceLocked(gains).catch(() => {});
+          ctrl.setWhiteBalanceLocked(gains).catch(() => { });
         } catch {
           // unsupported WB conversion range
         }
@@ -755,7 +803,7 @@ export default function CameraScreen() {
         { x: focusPoint.x, y: focusPoint.y },
         { responsiveness: 'snappy', adaptiveness: 'continuous' },
       )
-      .catch(() => {});
+      .catch(() => { });
   }, [focusPoint]);
 
   const viewfinderGesture = useMemo(() => {
@@ -1047,7 +1095,7 @@ export default function CameraScreen() {
     const evShift = manual.isManual
       ? manual.exposureLocked
         ? Math.log2(Math.max(25, manual.iso) / 200) +
-          Math.log2(Math.max(1 / 8000, manual.shutterSpeed) / (1 / 125))
+        Math.log2(Math.max(1 / 8000, manual.shutterSpeed) / (1 / 125))
         : manual.exposureBias
       : 0;
     const center = Math.max(0.18, Math.min(0.84, 0.5 + evShift * 0.09));
@@ -1184,8 +1232,18 @@ export default function CameraScreen() {
   }, []);
 
   const handleCameraError = useCallback((err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (
+      msg.includes('Camera is not active') ||
+      msg.includes('Cancelled by another') ||
+      msg.includes('There is a new enableTorch')
+    ) {
+      return;
+    }
     console.warn('Camera session error:', err);
-    setRawSessionDisabled((prev) => (prev ? prev : true));
+    if (msg.toLowerCase().includes('raw') || msg.toLowerCase().includes('dng')) {
+      setRawSessionDisabled((prev) => (prev ? prev : true));
+    }
   }, []);
 
   if (!hasPermission) {
@@ -1259,6 +1317,7 @@ export default function CameraScreen() {
                     zoom={zoom}
                     exposure={targetExposure}
                     torchMode={targetTorchMode}
+                    nativeGpuParams={nativeGpuParams}
                     onFrame={onFrame}
                     onSessionConfigSelected={handleSessionConfigSelected}
                     onError={handleCameraError}

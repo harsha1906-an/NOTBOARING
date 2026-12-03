@@ -4,9 +4,11 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
@@ -27,13 +29,16 @@ class NbTactileModule : Module() {
   companion object {
     private const val SAMPLE_RATE = 44100
     private const val MAX_STREAMS = 16
-    private const val WAV_VERSION = "v1"
+    private const val WAV_VERSION = "v2"
+    private const val TAG = "NbTactile"
   }
 
   private val audioExecutor = Executors.newSingleThreadExecutor()
   private var soundPool: SoundPool? = null
   @Volatile private var prepared = false
   @Volatile private var preparing = false
+  @Volatile private var loggedFirstHaptic = false
+  @Volatile private var loggedFirstSound = false
 
   private var lutSoundId = 0
   private var vernierSoundId = 0
@@ -96,25 +101,69 @@ class NbTactileModule : Module() {
       if (!vib.hasVibrator()) return
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val clamped = min(1.0, max(0.0, abs(speedNorm)))
-        val (durationMs, amplitude) = when (kind) {
-          "lut" -> 11L to (225 + (clamped * 30).roundToInt()).coerceIn(210, 255)
-          "vernier" -> 10L to (215 + (clamped * 40).roundToInt()).coerceIn(200, 255)
-          "drum" -> 15L to 255
-          "switch" -> 12L to 240
-          "shutter" -> 18L to 255
-          "boundary" -> 20L to 255
-          "focus" -> 8L to 175
-          "success" -> 16L to 255
-          "error" -> 26L to 255
-          "medium" -> 12L to 220
-          else -> 10L to 225
+        val hasAmp = vib.hasAmplitudeControl()
+        var hasTickPrimitives = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          try {
+            hasTickPrimitives = vib.areAllEffectsSupported(VibrationEffect.EFFECT_TICK) == Vibrator.VIBRATION_EFFECT_SUPPORT_YES
+          } catch (_: Throwable) {
+          }
         }
-        vib.vibrate(VibrationEffect.createOneShot(durationMs, amplitude))
+        val useLinearHaptics = hasAmp || hasTickPrimitives
+
+        val effect: VibrationEffect = if (useLinearHaptics && hasAmp) {
+          // Precision linear/LRA haptic motor (Pixel, flagship Xiaomi/Samsung/OnePlus)
+          val (durationMs, amplitude) = when (kind) {
+            "lut" -> 12L to (225 + (clamped * 30).roundToInt()).coerceIn(210, 255)
+            "vernier" -> 11L to (215 + (clamped * 40).roundToInt()).coerceIn(200, 255)
+            "drum" -> 16L to 255
+            "switch" -> 13L to 240
+            "shutter" -> 20L to 255
+            "boundary" -> 22L to 255
+            "focus" -> 9L to 180
+            "success" -> 18L to 255
+            "error" -> 28L to 255
+            "medium" -> 14L to 225
+            else -> 12L to 225
+          }
+          VibrationEffect.createOneShot(durationMs, amplitude)
+        } else {
+          // Normal ERM vibrator motor: needs slightly wider pulse & DEFAULT_AMPLITUDE to spin reliably
+          val durationMs = when (kind) {
+            "lut" -> (24L - (clamped * 4).roundToInt()).coerceIn(18L, 26L)
+            "vernier" -> (22L - (clamped * 4).roundToInt()).coerceIn(16L, 24L)
+            "drum" -> 30L
+            "switch" -> 26L
+            "shutter" -> 38L
+            "boundary" -> 40L
+            "focus" -> 18L
+            "success" -> 32L
+            "error" -> 48L
+            "medium" -> 26L
+            else -> 24L
+          }
+          VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+        }
+
+        if (!loggedFirstHaptic) {
+          loggedFirstHaptic = true
+          Log.i(TAG, "First haptic fired kind=$kind linear=$useLinearHaptics hasAmp=$hasAmp sdk=${Build.VERSION.SDK_INT}")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          // Use USAGE_HARDWARE_FEEDBACK so camera hardware dials vibrate even when system "Touch feedback" is OFF
+          val vibAttrs = VibrationAttributes.Builder()
+            .setUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
+            .build()
+          vib.vibrate(effect, vibAttrs)
+        } else {
+          vib.vibrate(effect)
+        }
       } else {
         @Suppress("DEPRECATION")
-        vib.vibrate(12L)
+        vib.vibrate(24L)
       }
-    } catch (_: Throwable) {
+    } catch (t: Throwable) {
+      Log.w(TAG, "fireHaptic error: ${t.message}")
     }
   }
 
@@ -125,9 +174,10 @@ class NbTactileModule : Module() {
 
     audioExecutor.execute {
       try {
+        // Route via USAGE_MEDIA (STREAM_MUSIC) so mechanical clicks still play when ringerMode is VIBRATE
         val attrs = AudioAttributes.Builder()
-          .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+          .setUsage(AudioAttributes.USAGE_MEDIA)
+          .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
           .build()
 
         val pool = SoundPool.Builder()
@@ -137,22 +187,22 @@ class NbTactileModule : Module() {
 
         val cacheDir = ctx.cacheDir
         lutSoundId = loadWav(pool, cacheDir, "nb_tac_lut_$WAV_VERSION.wav") {
-          buildSweepPcm(0.028, 0.022, 0.026, 1450.0, 110.0, 0.34, useTriangle = true)
+          buildSweepPcm(0.032, 0.024, 0.028, 1450.0, 110.0, 0.72, useTriangle = true)
         }
         vernierSoundId = loadWav(pool, cacheDir, "nb_tac_vernier_$WAV_VERSION.wav") {
-          buildSweepPcm(0.028, 0.022, 0.026, 1520.0, 115.0, 0.32, useTriangle = true)
+          buildSweepPcm(0.030, 0.022, 0.026, 1520.0, 115.0, 0.68, useTriangle = true)
         }
         switchSoundId = loadWav(pool, cacheDir, "nb_tac_switch_$WAV_VERSION.wav") {
-          buildSweepPcm(0.044, 0.036, 0.040, 540.0, 85.0, 0.36, useTriangle = true)
+          buildSweepPcm(0.048, 0.036, 0.042, 540.0, 85.0, 0.76, useTriangle = true)
         }
         drumSoundId = loadWav(pool, cacheDir, "nb_tac_drum_$WAV_VERSION.wav") {
-          buildSweepPcm(0.046, 0.036, 0.042, 360.0, 85.0, 0.42, useTriangle = true)
+          buildSweepPcm(0.050, 0.038, 0.044, 360.0, 85.0, 0.84, useTriangle = true)
         }
         boundarySoundId = loadWav(pool, cacheDir, "nb_tac_boundary_$WAV_VERSION.wav") {
-          buildSweepPcm(0.038, 0.030, 0.034, 220.0, 52.0, 0.40, useTriangle = true)
+          buildSweepPcm(0.042, 0.030, 0.036, 220.0, 52.0, 0.80, useTriangle = true)
         }
         focusSoundId = loadWav(pool, cacheDir, "nb_tac_focus_$WAV_VERSION.wav") {
-          buildSweepPcm(0.024, 0.020, 0.022, 1700.0, 110.0, 0.24, useTriangle = false)
+          buildSweepPcm(0.026, 0.020, 0.024, 1700.0, 110.0, 0.56, useTriangle = false)
         }
         shutterSoundId = loadWav(pool, cacheDir, "nb_tac_shutter_$WAV_VERSION.wav") {
           buildShutterPcm()
@@ -163,7 +213,9 @@ class NbTactileModule : Module() {
 
         soundPool = pool
         prepared = true
-      } catch (_: Throwable) {
+        Log.i(TAG, "NbTactile SoundPool prepared (USAGE_MEDIA)")
+      } catch (t: Throwable) {
+        Log.e(TAG, "ensureAudioPrepared failed: ${t.message}", t)
       } finally {
         preparing = false
       }
@@ -193,7 +245,11 @@ class NbTactileModule : Module() {
     }
     if (sid != 0) {
       try {
-        pool.play(sid, 1.0f, 1.0f, 1, 0, rate)
+        val streamId = pool.play(sid, 1.0f, 1.0f, 1, 0, rate)
+        if (!loggedFirstSound) {
+          loggedFirstSound = true
+          Log.i(TAG, "First sound fired kind=$kind sid=$sid streamId=$streamId")
+        }
       } catch (_: Throwable) {
       }
     }
@@ -257,13 +313,13 @@ class NbTactileModule : Module() {
       if (t <= 0.052) {
         val f1 = 220.0 * (45.0 / 220.0).pow(min(1.0, t / 0.045))
         p1 += Math.PI * 2.0 * f1 * dt
-        valSample += triangleWave(p1) * min(1.0, t / 0.0004) * 0.36 * exp(-decayK * t)
+        valSample += triangleWave(p1) * min(1.0, t / 0.0004) * 0.72 * exp(-decayK * t)
       }
       val t2 = t - 0.030
       if (t2 >= 0.0 && t2 <= 0.054) {
         val f2 = 140.0 * (45.0 / 140.0).pow(min(1.0, t2 / 0.045))
         p2 += Math.PI * 2.0 * f2 * dt
-        valSample += triangleWave(p2) * min(1.0, t2 / 0.0004) * 0.34 * exp(-decayK * t2)
+        valSample += triangleWave(p2) * min(1.0, t2 / 0.0004) * 0.68 * exp(-decayK * t2)
       }
       val tail = if (i > count - fadeSamples) (count - i).toDouble() / fadeSamples else 1.0
       out[i] = max(-0.95, min(0.95, valSample * tail)).toFloat()

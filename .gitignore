@@ -40,3 +40,10 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# local module build caches & APK outputs
+modules/*/*/.gradle/
+modules/*/*/build/
+modules/*/*/.cxx/
+*.apk
+.vscode/

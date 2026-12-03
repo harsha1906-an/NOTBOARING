@@ -7,7 +7,7 @@ import {
   type SkPictureRecorder,
   type SkSurface,
 } from '@shopify/react-native-skia';
-import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { type LayoutChangeEvent, Platform, StyleSheet, View, type ViewProps } from 'react-native';
 import {
   type CameraController,
@@ -29,6 +29,14 @@ import {
   VisionCamera,
 } from 'react-native-vision-camera';
 import { createSynchronizable, scheduleOnRN } from 'react-native-worklets';
+import {
+  captureNativeViewfinderSnapshot,
+  ensureNbFrameBridge,
+  getNbFrameSink,
+  isNbPreviewSupported,
+  NbLutPreviewNativeView,
+  type NbLutPreviewNativeProps,
+} from '@/services/nbPreview';
 
 export interface StableSkiaOnFrameState {
   frameTexture: SkImage;
@@ -56,6 +64,7 @@ export interface StableSkiaCameraProps {
   exposure?: number;
   torchMode?: TorchMode;
   orientationSource?: OrientationSource;
+  nativeGpuParams?: Omit<NbLutPreviewNativeProps, 'style' | 'mirror'>;
   onFrame: (frame: Frame, render: (onDraw: (state: StableSkiaOnFrameState) => void) => void) => void;
   onSessionConfigSelected?: (config: CameraSessionConfig) => void;
   onError?: (error: unknown) => void;
@@ -163,10 +172,30 @@ function StableSkiaCameraImpl({
   exposure,
   torchMode = 'off',
   orientationSource,
+  nativeGpuParams,
   onFrame,
   onSessionConfigSelected,
   onError,
 }: StableSkiaCameraProps): React.ReactElement {
+  const [nativeBridgeReady, setNativeBridgeReady] = useState<boolean>(
+    () => isNbPreviewSupported() && getNbFrameSink() != null,
+  );
+  useEffect(() => {
+    if (!isNbPreviewSupported() || nativeBridgeReady) return;
+    let cancelled = false;
+    ensureNbFrameBridge().then((ok) => {
+      if (!cancelled && ok && getNbFrameSink()) {
+        setNativeBridgeReady(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [nativeBridgeReady]);
+
+  const frameSink = nativeBridgeReady ? getNbFrameSink() : null;
+  const useNativeGpuPreview = Boolean(frameSink && nativeGpuParams && NbLutPreviewNativeView);
+
   const pictureViewRef = useRef<SkiaPictureView>(null);
   const layoutSizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const recorderRef = useRef<SkPictureRecorder | null>(null);
@@ -273,6 +302,45 @@ function StableSkiaCameraImpl({
   const workletOnFrame = useCallback(
     (frame: Frame) => {
       'worklet';
+      if (useNativeGpuPreview && frameSink != null) {
+        let nativeBuffer: ReturnType<Frame['getNativeBuffer']> | undefined;
+        try {
+          if (lastFrameOrientation.getDirty() !== frame.orientation) {
+            lastFrameOrientation.setBlocking(frame.orientation);
+          }
+          if (lastFrameIsMirrored.getDirty() !== frame.isMirrored) {
+            lastFrameIsMirrored.setBlocking(frame.isMirrored);
+          }
+          const rotation = orientationToDegrees(frame.orientation);
+          const rotCW = (((-rotation) % 360) + 360) % 360;
+          nativeBuffer = frame.getNativeBuffer();
+          const ok = frameSink.submitFrame(
+            nativeBuffer.pointer,
+            rotCW,
+            frame.isMirrored,
+            frame.width,
+            frame.height,
+          );
+          if (!ok) {
+            const gDiag = globalThis as { __nbWarnedSubmitFalse?: boolean };
+            if (!gDiag.__nbWarnedSubmitFalse) {
+              gDiag.__nbWarnedSubmitFalse = true;
+              console.warn('[NbPreview] submitFrame returned false', frame.width, frame.height);
+            }
+          }
+        } catch (err) {
+          const gDiag = globalThis as { __nbWarnedSubmitErr?: boolean };
+          if (!gDiag.__nbWarnedSubmitErr) {
+            gDiag.__nbWarnedSubmitErr = true;
+            console.warn('[NbPreview] worklet fast-path error:', String(err));
+          }
+        } finally {
+          nativeBuffer?.release();
+          frame.dispose();
+        }
+        return;
+      }
+
       const nowMs = Date.now();
 
       const render = (onDraw: (state: StableSkiaOnFrameState) => void) => {
@@ -352,19 +420,24 @@ function StableSkiaCameraImpl({
       onFrame(frame, render);
     },
     [
+      frameSink,
       inFlightSinceSync,
       lastFrameIsMirrored,
       lastFrameOrientation,
       onFrame,
       updatePreviewFrame,
+      useNativeGpuPreview,
     ],
   );
 
   const frameOutput = useFrameOutput({
-    pixelFormat: DEFAULT_PIXEL_FORMAT,
+    pixelFormat: useNativeGpuPreview ? 'native' : DEFAULT_PIXEL_FORMAT,
     dropFramesWhileBusy: true,
     allowDeferredStart: false,
-    enablePreviewSizedOutputBuffers,
+    // On iOS Metal zero-copy path, keeping deliversPreviewSizedOutputBuffers false avoids
+    // AVFoundation shrinking frames to 480p when no AVCaptureVideoPreviewLayer is attached.
+    enablePreviewSizedOutputBuffers:
+      Platform.OS === 'ios' && useNativeGpuPreview ? false : enablePreviewSizedOutputBuffers,
     targetResolution,
     onFrame: workletOnFrame,
   });
@@ -467,13 +540,16 @@ function StableSkiaCameraImpl({
         return await camera.resetFocus();
       },
       takeSnapshot() {
+        if (useNativeGpuPreview) {
+          return captureNativeViewfinderSnapshot();
+        }
         return pictureViewRef.current?.makeImageSnapshot();
       },
       get controller() {
         return camera;
       },
     }),
-    [camera, convertViewPointToNormalizedPoint],
+    [camera, convertViewPointToNormalizedPoint, useNativeGpuPreview],
   );
 
   const handleLayout = useCallback((e: LayoutChangeEvent) => {
@@ -485,11 +561,19 @@ function StableSkiaCameraImpl({
 
   return (
     <View style={style} collapsable={false} onLayout={handleLayout}>
-      <SkiaPictureView
-        ref={pictureViewRef}
-        style={StyleSheet.absoluteFill}
-        opaque={false}
-      />
+      {useNativeGpuPreview && NbLutPreviewNativeView && nativeGpuParams ? (
+        <NbLutPreviewNativeView
+          style={StyleSheet.absoluteFill}
+          {...nativeGpuParams}
+          mirror={false}
+        />
+      ) : (
+        <SkiaPictureView
+          ref={pictureViewRef}
+          style={StyleSheet.absoluteFill}
+          opaque={false}
+        />
+      )}
     </View>
   );
 }
