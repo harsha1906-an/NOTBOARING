@@ -21,6 +21,20 @@ public final class NbPreviewModule: Module {
       }
     }
 
+    Function("installFrameBridgeSync") { () -> Bool in
+      guard let runtime = try? appContext?.runtime else {
+        return false
+      }
+      var installed = false
+      try? runtime.execute {
+        runtime.withUnsafePointee { runtimePtr in
+          NbInstallFrameSink(runtimePtr)
+          installed = true
+        }
+      }
+      return installed
+    }
+
     AsyncFunction("ensureFrameBridge") { (promise: Promise) in
       guard let runtime = try? appContext?.runtime else {
         promise.resolve(false)

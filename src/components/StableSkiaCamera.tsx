@@ -431,13 +431,15 @@ function StableSkiaCameraImpl({
   );
 
   const frameOutput = useFrameOutput({
-    pixelFormat: useNativeGpuPreview ? 'native' : DEFAULT_PIXEL_FORMAT,
+    // iOS delivers uncompressed 420f bi-planar IOSurfaces via 'yuv' (avoids Apple lossless compressed formats),
+    // while Android uses 'native' for zero-copy AHardwareBuffer -> EGLImage binding.
+    pixelFormat: DEFAULT_PIXEL_FORMAT,
     dropFramesWhileBusy: true,
     allowDeferredStart: false,
     // On iOS Metal zero-copy path, keeping deliversPreviewSizedOutputBuffers false avoids
     // AVFoundation shrinking frames to 480p when no AVCaptureVideoPreviewLayer is attached.
     enablePreviewSizedOutputBuffers:
-      Platform.OS === 'ios' && useNativeGpuPreview ? false : enablePreviewSizedOutputBuffers,
+      Platform.OS === 'ios' ? false : enablePreviewSizedOutputBuffers,
     targetResolution,
     onFrame: workletOnFrame,
   });

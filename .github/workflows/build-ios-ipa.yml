@@ -22,6 +22,17 @@ jobs:
       - name: Install JS dependencies
         run: npm ci --legacy-peer-deps
 
+      - name: Validate Metal Shader Syntax
+        run: |
+          node << 'EOF'
+          const fs = require('fs');
+          const s = fs.readFileSync('modules/nb-tactile/ios/NbLutPreviewView.swift', 'utf8');
+          const m = s.match(/metalShaderSource = """\r?\n([\s\S]*?)\r?\n  """/);
+          if (!m) throw new Error('metalShaderSource not found');
+          fs.writeFileSync('/tmp/nb_shader.metal', m[1].replace(/^  /gm, ''));
+          EOF
+          xcrun -sdk iphoneos metal -c /tmp/nb_shader.metal -o /tmp/nb_shader.air
+
       - name: Generate native iOS project (Expo Prebuild)
         run: npx expo prebuild --platform ios --clean
 

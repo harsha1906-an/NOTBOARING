@@ -31,6 +31,7 @@ export interface NbLutPreviewNativeProps {
 }
 
 interface NbPreviewNativeModuleShape {
+  installFrameBridgeSync?: () => boolean;
   ensureFrameBridge?: () => Promise<boolean>;
   captureLatestFrameSnapshotSync?: () => Uint8Array | null;
 }
@@ -54,6 +55,13 @@ export function isNbPreviewSupported(): boolean {
 
 export function getNbFrameSink(): NbFrameSink | null {
   const g = globalThis as { __nbFrameSink?: NbFrameSink };
+  if (!g.__nbFrameSink && nativeModule?.installFrameBridgeSync) {
+    try {
+      nativeModule.installFrameBridgeSync();
+    } catch {
+      // Fallback to async ensureFrameBridge below
+    }
+  }
   return g.__nbFrameSink ?? null;
 }
 

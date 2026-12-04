@@ -641,22 +641,27 @@ public final class NbLutPreviewView: ExpoView {
     float2 screenUV;
   };
 
+  constant float2 kNbPositions[4] = {
+    float2(-1.0,  1.0),
+    float2( 1.0,  1.0),
+    float2(-1.0, -1.0),
+    float2( 1.0, -1.0)
+  };
+
+  constant float2 kNbUvs[4] = {
+    float2(0.0, 0.0),
+    float2(1.0, 0.0),
+    float2(0.0, 1.0),
+    float2(1.0, 1.0)
+  };
+
+  constexpr sampler kNbLinearClamp(coord::normalized, address::clamp_to_edge, filter::linear);
+
   vertex VertexOut nbVertex(uint vid [[vertex_id]]) {
-    constant float2 positions[4] = {
-      float2(-1.0,  1.0),
-      float2( 1.0,  1.0),
-      float2(-1.0, -1.0),
-      float2( 1.0, -1.0)
-    };
-    constant float2 uvs[4] = {
-      float2(0.0, 0.0),
-      float2(1.0, 0.0),
-      float2(0.0, 1.0),
-      float2(1.0, 1.0)
-    };
+    uint idx = min(vid, 3u);
     VertexOut out;
-    out.position = float4(positions[vid], 0.0, 1.0);
-    out.screenUV = uvs[vid];
+    out.position = float4(kNbPositions[idx], 0.0, 1.0);
+    out.screenUV = kNbUvs[idx];
     return out;
   }
 
@@ -731,10 +736,9 @@ public final class NbLutPreviewView: ExpoView {
     texture3d<float, access::sample> lutTex [[texture(2)]],
     constant NbUniforms &u [[buffer(0)]]
   ) {
-    constexpr sampler linearClamp(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 pxStep = float2(1.0 / max(1.0, u.viewWidth), 1.0 / max(1.0, u.viewHeight));
 
-    float3 rgb = sampleCameraRGB(in.screenUV, tex0, tex1, linearClamp, u);
+    float3 rgb = sampleCameraRGB(in.screenUV, tex0, tex1, kNbLinearClamp, u);
 
     if (u.apertureBlur > 0.01) {
       float2 cUV = in.screenUV - 0.5;
@@ -745,10 +749,10 @@ public final class NbLutPreviewView: ExpoView {
         float2 dx = float2(rad * pxStep.x, 0.0);
         float2 dy = float2(0.0, rad * pxStep.y);
         float3 bSum = rgb;
-        bSum += sampleCameraRGB(in.screenUV + dx, tex0, tex1, linearClamp, u);
-        bSum += sampleCameraRGB(in.screenUV - dx, tex0, tex1, linearClamp, u);
-        bSum += sampleCameraRGB(in.screenUV + dy, tex0, tex1, linearClamp, u);
-        bSum += sampleCameraRGB(in.screenUV - dy, tex0, tex1, linearClamp, u);
+        bSum += sampleCameraRGB(in.screenUV + dx, tex0, tex1, kNbLinearClamp, u);
+        bSum += sampleCameraRGB(in.screenUV - dx, tex0, tex1, kNbLinearClamp, u);
+        bSum += sampleCameraRGB(in.screenUV + dy, tex0, tex1, kNbLinearClamp, u);
+        bSum += sampleCameraRGB(in.screenUV - dy, tex0, tex1, kNbLinearClamp, u);
         rgb = mix(rgb, bSum * 0.2, edgeMask * 0.72);
       }
     }
@@ -773,7 +777,7 @@ public final class NbLutPreviewView: ExpoView {
     if (u.lutIntensity > 0.001) {
       float n = max(u.lutSize, 2.0);
       float3 lutCoord = (clamp(rgb, 0.0, 1.0) * (n - 1.0) + 0.5) / n;
-      float3 graded = lutTex.sample(linearClamp, lutCoord).rgb;
+      float3 graded = lutTex.sample(kNbLinearClamp, lutCoord).rgb;
       rgb = mix(rgb, graded, clamp(u.lutIntensity, 0.0, 1.0));
     }
 
@@ -794,10 +798,10 @@ public final class NbLutPreviewView: ExpoView {
     if (u.showPeaking > 0.5) {
       float2 stepX = float2(2.0 * pxStep.x, 0.0);
       float2 stepY = float2(0.0, 2.0 * pxStep.y);
-      float lL = lumaOf(sampleCameraRGB(in.screenUV - stepX, tex0, tex1, linearClamp, u));
-      float lR = lumaOf(sampleCameraRGB(in.screenUV + stepX, tex0, tex1, linearClamp, u));
-      float lU = lumaOf(sampleCameraRGB(in.screenUV - stepY, tex0, tex1, linearClamp, u));
-      float lD = lumaOf(sampleCameraRGB(in.screenUV + stepY, tex0, tex1, linearClamp, u));
+      float lL = lumaOf(sampleCameraRGB(in.screenUV - stepX, tex0, tex1, kNbLinearClamp, u));
+      float lR = lumaOf(sampleCameraRGB(in.screenUV + stepX, tex0, tex1, kNbLinearClamp, u));
+      float lU = lumaOf(sampleCameraRGB(in.screenUV - stepY, tex0, tex1, kNbLinearClamp, u));
+      float lD = lumaOf(sampleCameraRGB(in.screenUV + stepY, tex0, tex1, kNbLinearClamp, u));
       float edge = abs(lR - lL) + abs(lD - lU);
       if (edge > 0.20) {
         float peakMix = clamp((edge - 0.20) * 3.2, 0.0, 0.92);
