@@ -147,8 +147,7 @@ class NbTactileModule : Module() {
               var lowTick: VibrationEffect? = null
               if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
-                  val supported = vib.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
-                  if (supported.isNotEmpty() && supported[0]) {
+                  if (vib.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)) {
                     val scale = (0.38f + clamped.toFloat() * 0.14f).coerceIn(0.32f, 0.55f)
                     lowTick = VibrationEffect.startComposition()
                       .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, scale)
