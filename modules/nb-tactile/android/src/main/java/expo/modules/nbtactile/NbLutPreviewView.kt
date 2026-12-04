@@ -130,9 +130,13 @@ class NbLutPreviewView(context: Context, appContext: AppContext) :
 
   fun captureBitmapSync(): Bitmap? {
     if (Looper.myLooper() == Looper.getMainLooper()) {
-      return if (textureView.isAvailable && textureView.width > 0 && textureView.height > 0) {
-        textureView.bitmap
-      } else {
+      return try {
+        if (textureView.isAvailable && textureView.width > 0 && textureView.height > 0) {
+          textureView.bitmap
+        } else {
+          null
+        }
+      } catch (_: Throwable) {
         null
       }
     }
@@ -143,6 +147,8 @@ class NbLutPreviewView(context: Context, appContext: AppContext) :
         if (textureView.isAvailable && textureView.width > 0 && textureView.height > 0) {
           result = textureView.bitmap
         }
+      } catch (_: Throwable) {
+        result = null
       } finally {
         latch.countDown()
       }

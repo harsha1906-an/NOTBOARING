@@ -115,23 +115,23 @@ class NbTactileModule : Module() {
           // Punchy full-drive pulses for flagship X-axis LRAs (Vivo X300 FE, iQOO 13/13R, OnePlus, Pixel)
           when (kind) {
             "shutter" -> VibrationEffect.createWaveform(
-              longArrayOf(0L, 26L, 16L, 36L),
-              intArrayOf(0, 255, 0, 255),
+              longArrayOf(26L, 16L, 36L),
+              intArrayOf(255, 0, 255),
               -1
             )
             "drum" -> VibrationEffect.createWaveform(
-              longArrayOf(0L, 26L, 10L, 20L),
-              intArrayOf(0, 255, 0, 255),
+              longArrayOf(26L, 10L, 20L),
+              intArrayOf(255, 0, 255),
               -1
             )
             "success" -> VibrationEffect.createWaveform(
-              longArrayOf(0L, 22L, 14L, 28L),
-              intArrayOf(0, 240, 0, 255),
+              longArrayOf(22L, 14L, 28L),
+              intArrayOf(240, 0, 255),
               -1
             )
             "error" -> VibrationEffect.createWaveform(
-              longArrayOf(0L, 30L, 18L, 36L, 18L, 36L),
-              intArrayOf(0, 255, 0, 255, 0, 255),
+              longArrayOf(30L, 18L, 36L, 18L, 36L),
+              intArrayOf(255, 0, 255, 0, 255),
               -1
             )
             "lut" -> VibrationEffect.createOneShot((26L - (clamped * 4).roundToInt()).coerceIn(20L, 28L), 255)

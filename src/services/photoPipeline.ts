@@ -34,9 +34,11 @@ export interface CaptureParams {
   supportsRaw: boolean;
 }
 
+const MAX_GRADED_LONG_EDGE = 3200;
+
 /**
- * Applies the active 3D LUT + warmth/contrast/grain SkSL shader to any SkImage on an offscreen GPU surface
- * and returns encoded JPEG bytes.
+ * Applies the active 3D LUT + warmth/contrast/grain/bloom SkSL shader to any SkImage on an offscreen GPU surface
+ * and returns encoded JPEG bytes. Caps surface dimensions safely under GPU texture limits (e.g. Pixel 8a 64MP).
  */
 function renderGradedJpegBytes(
   sourceImage: SkImage,
@@ -45,9 +47,21 @@ function renderGradedJpegBytes(
   settings: AppSettings,
   manual: ManualControlsState,
 ): Uint8Array {
-  const width = sourceImage.width();
-  const height = sourceImage.height();
-  const surface = Skia.Surface.MakeOffscreen(width, height);
+  const srcWidth = sourceImage.width();
+  const srcHeight = sourceImage.height();
+  const longEdge = Math.max(srcWidth, srcHeight);
+  const baseScale = longEdge > MAX_GRADED_LONG_EDGE ? MAX_GRADED_LONG_EDGE / longEdge : 1;
+
+  let outWidth = Math.max(2, Math.round(srcWidth * baseScale));
+  let outHeight = Math.max(2, Math.round(srcHeight * baseScale));
+  let surface = Skia.Surface.MakeOffscreen(outWidth, outHeight);
+  if (!surface) {
+    // Fallback to a conservative 2048px surface on memory-constrained devices
+    const safeScale = Math.min(1, 2048 / Math.max(1, longEdge));
+    outWidth = Math.max(2, Math.round(srcWidth * safeScale));
+    outHeight = Math.max(2, Math.round(srcHeight * safeScale));
+    surface = Skia.Surface.MakeOffscreen(outWidth, outHeight);
+  }
   if (!surface) {
     throw new Error('Could not allocate offscreen Skia surface for JPEG export.');
   }
@@ -82,8 +96,8 @@ function renderGradedJpegBytes(
       exposureTrim: manual.isManual ? apertureEvDelta * 0.65 : 0,
       apertureBlur,
       vignetteStrength,
-      frameWidth: width,
-      frameHeight: height,
+      frameWidth: srcWidth,
+      frameHeight: srcHeight,
       grainAmount: settings.filmGrain,
       grainSeed: (Date.now() % 1000) / 1000,
       showPeaking: 0,
@@ -95,14 +109,26 @@ function renderGradedJpegBytes(
   );
 
   const paint = Skia.Paint();
-  paint.setShader(shader);
-  canvas.drawRect({ x: 0, y: 0, width, height }, paint);
+  let snapshot: SkImage | undefined;
+  try {
+    paint.setShader(shader);
+    canvas.save();
+    if (outWidth !== srcWidth || outHeight !== srcHeight) {
+      canvas.scale(outWidth / srcWidth, outHeight / srcHeight);
+    }
+    canvas.drawRect({ x: 0, y: 0, width: srcWidth, height: srcHeight }, paint);
+    canvas.restore();
 
-  const snapshot = surface.makeImageSnapshot();
-  const encoded = snapshot.encodeToBytes(ImageFormat.JPEG, 95);
-  snapshot.dispose();
-  surface.dispose();
-  return encoded;
+    snapshot = surface.makeImageSnapshot();
+    return snapshot.encodeToBytes(ImageFormat.JPEG, 94);
+  } finally {
+    snapshot?.dispose();
+    paint.dispose();
+    shader.dispose();
+    lutShader.dispose();
+    srcShader.dispose();
+    surface.dispose();
+  }
 }
 
 function toFileUri(pathOrUri: string): string {
@@ -179,12 +205,19 @@ export async function captureAndProcessPhoto(params: CaptureParams): Promise<Cap
       const encodedData = await photo.getFileDataAsync();
       const rawBytes = new Uint8Array(encodedData);
       const skData = Skia.Data.fromBytes(rawBytes);
-      const decoded = Skia.Image.MakeImageFromEncoded(skData);
-      if (decoded) {
-        width = decoded.width();
-        height = decoded.height();
-        gradedBytes = renderGradedJpegBytes(decoded, lut, lutStripImage, settings, manual);
-        decoded.dispose();
+      let decoded: SkImage | null = null;
+      try {
+        decoded = Skia.Image.MakeImageFromEncoded(skData);
+        if (decoded) {
+          gradedBytes = renderGradedJpegBytes(decoded, lut, lutStripImage, settings, manual);
+          width = Math.min(decoded.width(), MAX_GRADED_LONG_EDGE);
+          height = Math.round(
+            (decoded.height() * width) / Math.max(1, decoded.width()),
+          );
+        }
+      } finally {
+        decoded?.dispose();
+        skData.dispose();
       }
     } finally {
       photo.dispose();

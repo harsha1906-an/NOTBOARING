@@ -241,16 +241,17 @@ export default function CameraScreen() {
     return () => clearTimeout(t);
   }, [hudToast]);
 
-  // Configure VisionCamera v5 Photo Outputs
+  // Configure VisionCamera v5 Photo Outputs (cap JPEG target near 12MP & balanced latency to avoid 64MP OOMs)
   const jpegOutput = usePhotoOutput({
     containerFormat: 'jpeg',
-    quality: 0.96,
-    qualityPrioritization: 'quality',
+    targetResolution: { width: 4032, height: 3024 },
+    quality: 0.94,
+    qualityPrioritization: 'balanced',
   });
 
   const dngOutput = usePhotoOutput({
     containerFormat: 'dng',
-    qualityPrioritization: 'quality',
+    qualityPrioritization: 'balanced',
   });
 
   const supportsRaw = useMemo(() => {
@@ -263,15 +264,10 @@ export default function CameraScreen() {
   }, [cameraPosition, device, dngOutput, rawSessionDisabled]);
 
   const activeOutputs = useMemo(() => {
-    if (Platform.OS === 'ios') {
-      // Apple AVCaptureSession allows strictly ONE AVCapturePhotoOutput per session.
-      if (supportsRaw && settings.captureFormat === 'superraw_dng') {
-        return [dngOutput];
-      }
-      return [jpegOutput];
-    }
-    if (supportsRaw && settings.captureFormat !== 'graded_jpeg') {
-      return [jpegOutput, dngOutput];
+    // Keep strictly ONE PhotoOutput connected per session across both iOS (AVCaptureSession limit)
+    // and Android (prevents CameraX/Pixel HAL RAW+JPEG dual-ImageCapture stream crashes).
+    if (supportsRaw && settings.captureFormat === 'superraw_dng') {
+      return [dngOutput];
     }
     return [jpegOutput];
   }, [dngOutput, jpegOutput, settings.captureFormat, supportsRaw]);
