@@ -24,7 +24,7 @@ private struct NbMetalUniforms {
   var rotCW: Int32 = 0
   var flipX: Float = 0.0
   var ycbcrMode: Int32 = 0 // 0=RGBA/BGRA, 1=Full709, 2=Video709, 3=Full601, 4=Video601
-  var _pad0: Int32 = 0
+  var bloomAmount: Float = 0.0
 }
 
 private final class NbMetalSurfaceView: UIView {
@@ -76,6 +76,7 @@ public final class NbLutPreviewView: ExpoView {
   var propApertureBlur: Float = 0.0
   var propVignetteStrength: Float = 0.0
   var propGrainAmount: Float = 0.0
+  var propBloomAmount: Float = 0.0
   var propShowPeaking: Bool = false
   var propShowZebras: Bool = false
   var propMirror: Bool = false
@@ -326,6 +327,7 @@ public final class NbLutPreviewView: ExpoView {
       apertureBlur: propApertureBlur,
       vignetteStrength: propVignetteStrength,
       grainAmount: propGrainAmount,
+      bloomAmount: propBloomAmount,
       showPeaking: propShowPeaking,
       showZebras: propShowZebras,
       mirror: propMirror
@@ -376,6 +378,7 @@ public final class NbLutPreviewView: ExpoView {
     apertureBlur: Float,
     vignetteStrength: Float,
     grainAmount: Float,
+    bloomAmount: Float,
     showPeaking: Bool,
     showZebras: Bool,
     mirror: Bool
@@ -388,6 +391,7 @@ public final class NbLutPreviewView: ExpoView {
     uniforms.apertureBlur = apertureBlur
     uniforms.vignetteStrength = vignetteStrength
     uniforms.grainAmount = grainAmount
+    uniforms.bloomAmount = bloomAmount
     uniforms.showPeaking = showPeaking ? 1.0 : 0.0
     uniforms.showZebras = showZebras ? 1.0 : 0.0
     mirrorProp = mirror
@@ -633,7 +637,7 @@ public final class NbLutPreviewView: ExpoView {
     int rotCW;
     float flipX;
     int ycbcrMode;
-    int _pad0;
+    float bloomAmount;
   };
 
   struct VertexOut {
@@ -779,6 +783,44 @@ public final class NbLutPreviewView: ExpoView {
       float3 lutCoord = (clamp(rgb, 0.0, 1.0) * (n - 1.0) + 0.5) / n;
       float3 graded = lutTex.sample(kNbLinearClamp, lutCoord).rgb;
       rgb = mix(rgb, graded, clamp(u.lutIntensity, 0.0, 1.0));
+    }
+
+    if (u.bloomAmount > 0.005) {
+      float bAmt = clamp(u.bloomAmount, 0.0, 1.0);
+      float minDim = max(1.0, min(u.viewWidth, u.viewHeight));
+      float r1 = max(2.0, minDim * 0.011);
+      float r2 = max(4.5, minDim * 0.026);
+      float3 glowSum = float3(0.0);
+      float totalW = 0.0;
+
+      for (int k = 0; k < 8; k++) {
+        float2 off;
+        float w;
+        if (k == 0) { off = float2(r1, r1) * pxStep; w = 1.0; }
+        else if (k == 1) { off = float2(-r1, r1) * pxStep; w = 1.0; }
+        else if (k == 2) { off = float2(r1, -r1) * pxStep; w = 1.0; }
+        else if (k == 3) { off = float2(-r1, -r1) * pxStep; w = 1.0; }
+        else if (k == 4) { off = float2(r2, 0.0) * pxStep; w = 0.72; }
+        else if (k == 5) { off = float2(-r2, 0.0) * pxStep; w = 0.72; }
+        else if (k == 6) { off = float2(0.0, r2) * pxStep; w = 0.72; }
+        else { off = float2(0.0, -r2) * pxStep; w = 0.72; }
+
+        float2 sUV = clamp(in.screenUV + off, float2(0.001), float2(0.999));
+        float3 s = sampleCameraRGB(sUV, tex0, tex1, kNbLinearClamp, u);
+        float sl = lumaOf(s);
+        float hi = smoothstep(0.28, 0.96, sl);
+        float hiPow = hi * sqrt(hi);
+        glowSum += s * (hiPow * w);
+        totalW += w;
+      }
+
+      float3 bloomGlow = (glowSum / max(totalW, 0.001)) * (bAmt * 1.18);
+      bloomGlow *= float3(1.04, 1.0, 0.94);
+      rgb = clamp(1.0 - (1.0 - rgb) * (1.0 - clamp(bloomGlow, 0.0, 0.92)), 0.0, 1.0);
+
+      float lumAfter = lumaOf(rgb);
+      float veil = bAmt * 0.11 * (1.0 - lumAfter * 0.45);
+      rgb = clamp(mix(rgb, float3(0.95, 0.93, 0.91), veil), 0.0, 1.0);
     }
 
     if (u.vignetteStrength > 0.005) {

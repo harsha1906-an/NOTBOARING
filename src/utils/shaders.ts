@@ -16,6 +16,7 @@ export interface MasterShaderUniformInput {
   showPeaking: number;
   showZebras: number;
   zebraPhase: number;
+  bloomAmount: number;
 }
 
 /**
@@ -39,6 +40,7 @@ uniform float grainSeed;
 uniform float showPeaking;
 uniform float showZebras;
 uniform float zebraPhase;
+uniform float bloomAmount;
 
 float hash12(float2 p) {
   float3 p3 = fract(float3(p.xyx) * 0.1031);
@@ -115,6 +117,45 @@ half4 main(float2 xy) {
     rgb = mix(rgb, graded, clamp(lutIntensity, 0.0, 1.0));
   }
 
+  // Dreamy Pro-Mist / CineBloom highlight diffusion & atmospheric mist veil
+  if (bloomAmount > 0.005 && frameWidth > 1.0 && frameHeight > 1.0) {
+    float bAmt = clamp(bloomAmount, 0.0, 1.0);
+    float shortEdge = min(frameWidth, frameHeight);
+    float r1 = max(2.0, shortEdge * 0.011);
+    float r2 = max(4.5, shortEdge * 0.026);
+    float3 glowSum = float3(0.0);
+    float totalW = 0.0;
+
+    for (int k = 0; k < 8; k++) {
+      float2 off;
+      float w;
+      if (k == 0) { off = float2(r1, r1); w = 1.0; }
+      else if (k == 1) { off = float2(-r1, r1); w = 1.0; }
+      else if (k == 2) { off = float2(r1, -r1); w = 1.0; }
+      else if (k == 3) { off = float2(-r1, -r1); w = 1.0; }
+      else if (k == 4) { off = float2(r2, 0.0); w = 0.72; }
+      else if (k == 5) { off = float2(-r2, 0.0); w = 0.72; }
+      else if (k == 6) { off = float2(0.0, r2); w = 0.72; }
+      else { off = float2(0.0, -r2); w = 0.72; }
+
+      float3 s = clamp(float3(src.eval(xy + off).rgb), 0.0, 1.0);
+      float sl = lumaOf(s);
+      float hi = smoothstep(0.28, 0.96, sl);
+      float hiPow = hi * sqrt(hi);
+      glowSum += s * (hiPow * w);
+      totalW += w;
+    }
+
+    float3 bloomGlow = (glowSum / max(totalW, 0.001)) * (bAmt * 1.18);
+    // Warm tint subtly shifts highlight halation toward creamy optical glass
+    bloomGlow *= float3(1.04, 1.0, 0.94);
+    rgb = clamp(1.0 - (1.0 - rgb) * (1.0 - clamp(bloomGlow, 0.0, 0.92)), 0.0, 1.0);
+
+    float lumAfter = lumaOf(rgb);
+    float veil = bAmt * 0.11 * (1.0 - lumAfter * 0.45);
+    rgb = clamp(mix(rgb, float3(0.95, 0.93, 0.91), veil), 0.0, 1.0);
+  }
+
   // Optical lens vignette when shooting wide-open
   if (vignetteStrength > 0.005 && frameWidth > 1.0 && frameHeight > 1.0) {
     float2 uv = float2(xy.x / frameWidth, xy.y / frameHeight) - 0.5;
@@ -177,6 +218,7 @@ export function buildMasterShaderUniforms(u: MasterShaderUniformInput): number[]
     u.showPeaking,
     u.showZebras,
     u.zebraPhase,
+    u.bloomAmount,
   ];
 }
 

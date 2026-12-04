@@ -62,6 +62,7 @@ class NbLutPreviewView(context: Context, appContext: AppContext) :
   var propApertureBlur: Float = 0.0f
   var propVignetteStrength: Float = 0.0f
   var propGrainAmount: Float = 0.0f
+  var propBloomAmount: Float = 0.0f
   var propShowPeaking: Boolean = false
   var propShowZebras: Boolean = false
   var propMirror: Boolean = false
@@ -234,6 +235,7 @@ class NbLutPreviewView(context: Context, appContext: AppContext) :
     private var locApertureBlur = -1
     private var locVignetteStrength = -1
     private var locGrainAmount = -1
+    private var locBloomAmount = -1
     private var locGrainSeed = -1
     private var locShowPeaking = -1
     private var locShowZebras = -1
@@ -293,6 +295,7 @@ class NbLutPreviewView(context: Context, appContext: AppContext) :
           val blur = propApertureBlur
           val vig = propVignetteStrength
           val grn = propGrainAmount
+          val blm = propBloomAmount
           val peak = if (propShowPeaking) 1.0f else 0.0f
           val zeb = if (propShowZebras) 1.0f else 0.0f
           val mirProp = propMirror
@@ -306,6 +309,7 @@ class NbLutPreviewView(context: Context, appContext: AppContext) :
             (blur * 1000).toInt() +
             (vig * 1000).toInt() +
             (grn * 1000).toInt() +
+            (blm * 1000).toInt() * 3 +
             peak.toInt() * 7 + zeb.toInt() * 13 +
             (if (mirProp) 17 else 0) +
             lastUploadedLutVersion.toInt()
@@ -360,6 +364,7 @@ class NbLutPreviewView(context: Context, appContext: AppContext) :
           GLES30.glUniform1f(locApertureBlur, blur)
           GLES30.glUniform1f(locVignetteStrength, vig)
           GLES30.glUniform1f(locGrainAmount, grn)
+          GLES30.glUniform1f(locBloomAmount, blm)
           GLES30.glUniform1f(locGrainSeed, grainSeed)
           GLES30.glUniform1f(locShowPeaking, peak)
           GLES30.glUniform1f(locShowZebras, zeb)
@@ -478,6 +483,7 @@ class NbLutPreviewView(context: Context, appContext: AppContext) :
       locApertureBlur = GLES20.glGetUniformLocation(program, "uApertureBlur")
       locVignetteStrength = GLES20.glGetUniformLocation(program, "uVignetteStrength")
       locGrainAmount = GLES20.glGetUniformLocation(program, "uGrainAmount")
+      locBloomAmount = GLES20.glGetUniformLocation(program, "uBloomAmount")
       locGrainSeed = GLES20.glGetUniformLocation(program, "uGrainSeed")
       locShowPeaking = GLES20.glGetUniformLocation(program, "uShowPeaking")
       locShowZebras = GLES20.glGetUniformLocation(program, "uShowZebras")
@@ -668,6 +674,7 @@ uniform float uExposureTrim;
 uniform float uApertureBlur;
 uniform float uVignetteStrength;
 uniform float uGrainAmount;
+uniform float uBloomAmount;
 uniform float uGrainSeed;
 uniform float uShowPeaking;
 uniform float uShowZebras;
@@ -749,6 +756,44 @@ void main() {
     rgb = mix(rgb, graded, clamp(uLutIntensity, 0.0, 1.0));
   }
 
+  if (uBloomAmount > 0.005) {
+    float bAmt = clamp(uBloomAmount, 0.0, 1.0);
+    float minDim = max(1.0, min(uViewSize.x, uViewSize.y));
+    float r1 = max(2.0, minDim * 0.011);
+    float r2 = max(4.5, minDim * 0.026);
+    vec3 glowSum = vec3(0.0);
+    float totalW = 0.0;
+
+    for (int k = 0; k < 8; k++) {
+      vec2 off;
+      float w;
+      if (k == 0) { off = vec2(r1, r1) * pxStep; w = 1.0; }
+      else if (k == 1) { off = vec2(-r1, r1) * pxStep; w = 1.0; }
+      else if (k == 2) { off = vec2(r1, -r1) * pxStep; w = 1.0; }
+      else if (k == 3) { off = vec2(-r1, -r1) * pxStep; w = 1.0; }
+      else if (k == 4) { off = vec2(r2, 0.0) * pxStep; w = 0.72; }
+      else if (k == 5) { off = vec2(-r2, 0.0) * pxStep; w = 0.72; }
+      else if (k == 6) { off = vec2(0.0, r2) * pxStep; w = 0.72; }
+      else { off = vec2(0.0, -r2) * pxStep; w = 0.72; }
+
+      vec2 sUV = clamp(vScreenUV + off, vec2(0.001), vec2(0.999));
+      vec3 s = clamp(texture(uCameraTex, screenToSourceUV(sUV)).rgb, 0.0, 1.0);
+      float sl = lumaOf(s);
+      float hi = smoothstep(0.28, 0.96, sl);
+      float hiPow = hi * sqrt(hi);
+      glowSum += s * (hiPow * w);
+      totalW += w;
+    }
+
+    vec3 bloomGlow = (glowSum / max(totalW, 0.001)) * (bAmt * 1.18);
+    bloomGlow *= vec3(1.04, 1.0, 0.94);
+    rgb = clamp(1.0 - (1.0 - rgb) * (1.0 - clamp(bloomGlow, 0.0, 0.92)), 0.0, 1.0);
+
+    float lumAfter = lumaOf(rgb);
+    float veil = bAmt * 0.11 * (1.0 - lumAfter * 0.45);
+    rgb = clamp(mix(rgb, vec3(0.95, 0.93, 0.91), veil), 0.0, 1.0);
+  }
+
   if (uVignetteStrength > 0.005) {
     float vDist = length(vScreenUV - 0.5);
     float vig = 1.0 - smoothstep(0.32, 0.78, vDist) * uVignetteStrength;
@@ -819,6 +864,7 @@ uniform float uExposureTrim;
 uniform float uApertureBlur;
 uniform float uVignetteStrength;
 uniform float uGrainAmount;
+uniform float uBloomAmount;
 uniform float uGrainSeed;
 uniform float uShowPeaking;
 uniform float uShowZebras;
@@ -886,6 +932,44 @@ void main() {
 
   if (uLutIntensity > 0.001) {
     rgb = mix(rgb, sampleLut2D(rgb), clamp(uLutIntensity, 0.0, 1.0));
+  }
+
+  if (uBloomAmount > 0.005) {
+    float bAmt = clamp(uBloomAmount, 0.0, 1.0);
+    float minDim = max(1.0, min(uViewSize.x, uViewSize.y));
+    float r1 = max(2.0, minDim * 0.011);
+    float r2 = max(4.5, minDim * 0.026);
+    vec3 glowSum = vec3(0.0);
+    float totalW = 0.0;
+
+    for (int k = 0; k < 8; k++) {
+      vec2 off;
+      float w;
+      if (k == 0) { off = vec2(r1, r1) * pxStep; w = 1.0; }
+      else if (k == 1) { off = vec2(-r1, r1) * pxStep; w = 1.0; }
+      else if (k == 2) { off = vec2(r1, -r1) * pxStep; w = 1.0; }
+      else if (k == 3) { off = vec2(-r1, -r1) * pxStep; w = 1.0; }
+      else if (k == 4) { off = vec2(r2, 0.0) * pxStep; w = 0.72; }
+      else if (k == 5) { off = vec2(-r2, 0.0) * pxStep; w = 0.72; }
+      else if (k == 6) { off = vec2(0.0, r2) * pxStep; w = 0.72; }
+      else { off = vec2(0.0, -r2) * pxStep; w = 0.72; }
+
+      vec2 sUV = clamp(vScreenUV + off, vec2(0.001), vec2(0.999));
+      vec3 s = clamp(texture2D(uCameraTex, screenToSourceUV(sUV)).rgb, 0.0, 1.0);
+      float sl = lumaOf(s);
+      float hi = smoothstep(0.28, 0.96, sl);
+      float hiPow = hi * sqrt(hi);
+      glowSum += s * (hiPow * w);
+      totalW += w;
+    }
+
+    vec3 bloomGlow = (glowSum / max(totalW, 0.001)) * (bAmt * 1.18);
+    bloomGlow *= vec3(1.04, 1.0, 0.94);
+    rgb = clamp(1.0 - (1.0 - rgb) * (1.0 - clamp(bloomGlow, 0.0, 0.92)), 0.0, 1.0);
+
+    float lumAfter = lumaOf(rgb);
+    float veil = bAmt * 0.11 * (1.0 - lumAfter * 0.45);
+    rgb = clamp(mix(rgb, vec3(0.95, 0.93, 0.91), veil), 0.0, 1.0);
   }
 
   if (uVignetteStrength > 0.005) {

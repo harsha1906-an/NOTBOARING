@@ -84,6 +84,7 @@ export interface AppSettings {
   gridMode: GridMode;
   polaroidReview: boolean;
   filmGrain: number; // 0..1
+  bloomAmount: number; // 0..1 Pro-Mist dreamy highlight halation
   focusPeaking: boolean;
   zebraStripes: boolean;
   showHistogram: boolean;

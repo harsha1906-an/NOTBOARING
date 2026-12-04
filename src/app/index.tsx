@@ -10,7 +10,7 @@ import {
   TileMode,
 } from '@shopify/react-native-skia';
 import { router, useFocusEffect } from 'expo-router';
-import { Camera as CameraIcon, RefreshCw, Zap, ZapOff } from 'lucide-react-native';
+import { Camera as CameraIcon, RefreshCw, Sparkles, Zap, ZapOff } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -77,7 +77,7 @@ import {
   MASTER_CAMERA_SKSL,
 } from '@/utils/shaders';
 
-type BlueWheelMode = 'ev' | 'shutter' | 'aperture' | 'iso' | 'focus' | 'wb' | 'lut' | 'grain';
+type BlueWheelMode = 'ev' | 'shutter' | 'aperture' | 'iso' | 'focus' | 'wb' | 'lut' | 'bloom' | 'grain';
 
 interface WorkletRenderParams {
   lutVersion: number;
@@ -90,6 +90,7 @@ interface WorkletRenderParams {
   apertureBlur: number;
   vignetteStrength: number;
   grain: number;
+  bloom: number;
   showPeaking: number;
   showZebras: number;
   showHist: number;
@@ -324,6 +325,7 @@ export default function CameraScreen() {
         apertureBlur: 0,
         vignetteStrength: 0,
         grain: settings.filmGrain,
+        bloom: settings.bloomAmount ?? 0,
         showPeaking: settings.focusPeaking ? 1 : 0,
         showZebras: settings.zebraStripes ? 1 : 0,
         showHist: settings.showHistogram ? 1 : 0,
@@ -376,6 +378,7 @@ export default function CameraScreen() {
       apertureBlur,
       vignetteStrength,
       grainAmount: settings.filmGrain,
+      bloomAmount: settings.bloomAmount ?? 0,
       showPeaking: settings.focusPeaking,
       showZebras: settings.zebraStripes,
     }),
@@ -386,6 +389,7 @@ export default function CameraScreen() {
       computedWarmth,
       lutBase64Cache,
       manual.contrastAdjust,
+      settings.bloomAmount,
       settings.filmGrain,
       settings.focusPeaking,
       settings.lutIntensity,
@@ -414,6 +418,7 @@ export default function CameraScreen() {
       apertureBlur,
       vignetteStrength,
       grain: settings.filmGrain,
+      bloom: settings.bloomAmount ?? 0,
       showPeaking: settings.focusPeaking ? 1 : 0,
       showZebras: settings.zebraStripes ? 1 : 0,
       showHist: settings.showHistogram ? 1 : 0,
@@ -427,6 +432,7 @@ export default function CameraScreen() {
     lutRgbaCache,
     manual.contrastAdjust,
     renderParamsSync,
+    settings.bloomAmount,
     settings.filmGrain,
     settings.focusPeaking,
     settings.lutIntensity,
@@ -603,6 +609,7 @@ export default function CameraScreen() {
                 showPeaking: params.showPeaking,
                 showZebras: params.showZebras,
                 zebraPhase: phase,
+                bloomAmount: params.bloom,
               }),
               [imageShader, lutShader],
             );
@@ -791,6 +798,17 @@ export default function CameraScreen() {
       return next;
     });
   }, [cameraPosition, device?.hasTorch, showToast, torchOn]);
+
+  const cycleBloomPreset = useCallback(() => {
+    const current = settings.bloomAmount ?? 0;
+    const next = current < 0.2 ? 0.5 : current < 0.7 ? 0.85 : 0;
+    haptics.buttonPressRelease();
+    soundEngine.playSwitch();
+    updateSettings({ bloomAmount: next });
+    showToast(
+      next === 0 ? 'MIST BLOOM OFF' : `MIST BLOOM ${Math.round(next * 100)}%`,
+    );
+  }, [settings.bloomAmount, showToast, updateSettings]);
 
   const pinchStartZoom = useSharedValue(1);
   const applyPinchZoom = useCallback(
@@ -1037,6 +1055,18 @@ export default function CameraScreen() {
         },
       };
     }
+    if (blueMode === 'bloom') {
+      return {
+        value: settings.bloomAmount ?? 0,
+        min: 0,
+        max: 1,
+        step: 0.05,
+        onChange: (v: number) => {
+          updateSettings({ bloomAmount: v });
+          showToast(v <= 0.01 ? 'MIST BLOOM OFF' : `MIST BLOOM ${Math.round(v * 100)}%`);
+        },
+      };
+    }
     return {
       value: settings.filmGrain,
       min: 0,
@@ -1058,6 +1088,7 @@ export default function CameraScreen() {
     manual.iso,
     manual.shutterSpeed,
     manual.wbTemperature,
+    settings.bloomAmount,
     settings.filmGrain,
     settings.lutIntensity,
     showToast,
@@ -1066,8 +1097,8 @@ export default function CameraScreen() {
 
   const cycleBlueWheelMode = useCallback(() => {
     const order: BlueWheelMode[] = manual.isManual
-      ? ['shutter', 'aperture', 'iso', 'focus', 'ev', 'wb', 'lut', 'grain']
-      : ['ev', 'lut', 'focus', 'grain'];
+      ? ['shutter', 'aperture', 'iso', 'focus', 'ev', 'wb', 'lut', 'bloom', 'grain']
+      : ['ev', 'lut', 'bloom', 'focus', 'grain'];
     const labels: Record<BlueWheelMode, string> = {
       shutter: 'WHEEL: SHUTTER SPEED',
       aperture: 'WHEEL: APERTURE',
@@ -1076,6 +1107,7 @@ export default function CameraScreen() {
       ev: 'WHEEL: EXPOSURE (EV)',
       wb: 'WHEEL: WHITE BALANCE',
       lut: 'WHEEL: LUT INTENSITY',
+      bloom: 'WHEEL: MIST BLOOM',
       grain: 'WHEEL: FILM GRAIN',
     };
     const curIdx = order.indexOf(blueMode);
@@ -1402,6 +1434,38 @@ export default function CameraScreen() {
                       </Text>
                     </Pressable>
 
+                    <Pressable
+                      onPress={cycleBloomPreset}
+                      onLongPress={() => {
+                        haptics.buttonPressRelease();
+                        soundEngine.playSwitch();
+                        setBlueMode('bloom');
+                        showToast('DIAL: MIST BLOOM');
+                      }}
+                      style={[
+                        styles.hudActionBtn,
+                        (settings.bloomAmount ?? 0) > 0.01 && {
+                          borderColor: skin.wheelHorizontal,
+                          backgroundColor: 'rgba(255, 200, 10, 0.22)',
+                        },
+                      ]}
+                    >
+                      <Sparkles
+                        size={12}
+                        color={(settings.bloomAmount ?? 0) > 0.01 ? skin.wheelHorizontal : '#D4D4D8'}
+                      />
+                      <Text
+                        style={[
+                          styles.hudActionText,
+                          (settings.bloomAmount ?? 0) > 0.01 && { color: skin.wheelHorizontal },
+                        ]}
+                      >
+                        {(settings.bloomAmount ?? 0) > 0.01
+                          ? `MIST ${Math.round((settings.bloomAmount ?? 0) * 100)}`
+                          : 'MIST'}
+                      </Text>
+                    </Pressable>
+
                     <Pressable onPress={toggleCameraPosition} style={styles.hudActionBtn}>
                       <RefreshCw size={12} color="#FFFFFF" />
                       <Text style={styles.hudActionText}>
@@ -1527,6 +1591,7 @@ export default function CameraScreen() {
                       {blueMode === 'ev' && `EV  ${manual.exposureBias >= 0 ? '+' : ''}${manual.exposureBias.toFixed(1)}`}
                       {blueMode === 'wb' && `TEMP  ${manual.wbTemperature}K`}
                       {blueMode === 'lut' && `LUT  ${Math.round(settings.lutIntensity * 100)}%`}
+                      {blueMode === 'bloom' && `MIST  ${Math.round((settings.bloomAmount ?? 0) * 100)}%`}
                       {blueMode === 'grain' && `GRAIN  ${Math.round(settings.filmGrain * 100)}%`}
                     </Text>
                     <Pressable
@@ -1603,6 +1668,11 @@ export default function CameraScreen() {
                           key: 'lut',
                           label: 'LUT',
                           val: `${Math.round(settings.lutIntensity * 100)}%`,
+                        },
+                        {
+                          key: 'bloom',
+                          label: 'MIST',
+                          val: `${Math.round((settings.bloomAmount ?? 0) * 100)}%`,
                         },
                       ] as const
                     ).map((item) => {
@@ -1760,7 +1830,8 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.16)',
-    maxWidth: 210,
+    maxWidth: 165,
+    flexShrink: 1,
   },
   lutBadgeTag: {
     borderRadius: 999,
@@ -1777,6 +1848,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 10,
     fontWeight: '800',
+    flexShrink: 1,
   },
   topRightHud: {
     alignItems: 'flex-end',

@@ -137,6 +137,10 @@ public final class NbPreviewModule: Module {
         view.propGrainAmount = Float(value)
       }
 
+      Prop("bloomAmount") { (view: NbLutPreviewView, value: Double) in
+        view.propBloomAmount = Float(value)
+      }
+
       Prop("showPeaking") { (view: NbLutPreviewView, value: Bool) in
         view.propShowPeaking = value
       }

@@ -436,6 +436,9 @@ function StableSkiaCameraImpl({
     pixelFormat: DEFAULT_PIXEL_FORMAT,
     dropFramesWhileBusy: true,
     allowDeferredStart: false,
+    // On iOS, let AVFoundation rotate & mirror front/rear buffers into portrait directly in hardware
+    // matching PhotoOutput & native Camera so the front camera is never upside-down or un-mirrored.
+    enablePhysicalBufferRotation: Platform.OS === 'ios',
     // On iOS Metal zero-copy path, keeping deliversPreviewSizedOutputBuffers false avoids
     // AVFoundation shrinking frames to 480p when no AVCaptureVideoPreviewLayer is attached.
     enablePreviewSizedOutputBuffers:

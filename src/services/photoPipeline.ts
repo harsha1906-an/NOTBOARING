@@ -89,6 +89,7 @@ function renderGradedJpegBytes(
       showPeaking: 0,
       showZebras: 0,
       zebraPhase: 0,
+      bloomAmount: settings.bloomAmount ?? 0,
     }),
     [srcShader, lutShader],
   );

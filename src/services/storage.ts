@@ -25,6 +25,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   gridMode: 'thirds',
   polaroidReview: false,
   filmGrain: 0.14,
+  bloomAmount: 0,
   focusPeaking: false,
   zebraStripes: false,
   showHistogram: true,

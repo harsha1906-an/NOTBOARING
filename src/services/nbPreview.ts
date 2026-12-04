@@ -25,6 +25,7 @@ export interface NbLutPreviewNativeProps {
   apertureBlur: number;
   vignetteStrength: number;
   grainAmount: number;
+  bloomAmount: number;
   showPeaking: boolean;
   showZebras: boolean;
   mirror: boolean;
