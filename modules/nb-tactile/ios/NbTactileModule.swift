@@ -300,19 +300,11 @@ public class NbTactileModule: Module {
           lutBuffers.append(b)
         }
       }
-      for i in 0..<Self.pitchTiers {
-        let startHz = 1520.0 + (Double(i) / Double(Self.pitchTiers - 1)) * 450.0
-        if let b = buildSweepBuffer(
-          durationSec: 0.028,
-          rampSec: 0.022,
-          decaySec: 0.026,
-          startHz: startHz,
-          endHz: 115.0,
-          gainPeak: 0.30,
-          useTriangle: true
-        ) {
-          vernierBuffers.append(b)
-        }
+      if vernierBuffers.isEmpty {
+        vernierBuffers = VernierPopAudio.makeBuffers(
+          pitchTiers: Self.pitchTiers,
+          sampleRate: Self.sampleRate
+        )
       }
       switchBuffer = buildSweepBuffer(
         durationSec: 0.044,

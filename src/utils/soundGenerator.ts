@@ -1,3 +1,5 @@
+import { decodeVernierPopSamples } from '@/utils/vernierPopSample';
+
 const SAMPLE_RATE = 44100;
 
 function writeAscii(view: DataView, offset: number, str: string): void {
@@ -133,28 +135,10 @@ export function generateDialTickWav(pitchTier = 1): Uint8Array {
 }
 
 /**
- * Crisp desktop-matched calibrated ratchet tick for the Blue Vertical Value Wheel (1520Hz -> 115Hz in 22ms).
+ * Exposure / Vernier dial pop SFX trimmed from custom ElevenLabs sample (78ms mono 44.1kHz PCM16).
  */
 export function generateVernierTickWav(): Uint8Array {
-  const durationSec = 0.028;
-  const len = Math.floor(SAMPLE_RATE * durationSec);
-  const out = new Float32Array(len);
-
-  let phase = 0;
-  const dt = 1 / SAMPLE_RATE;
-  const decayK = Math.log(0.3 / 0.001) / 0.026;
-
-  for (let i = 0; i < len; i++) {
-    const t = i / SAMPLE_RATE;
-    const ratio = Math.min(1, t / 0.022);
-    const freq = 1520 * Math.pow(115 / 1520, ratio);
-    phase += Math.PI * 2 * freq * dt;
-    const attack = Math.min(1, t / 0.00035);
-    const decay = Math.exp(-decayK * t);
-    const tailFade = i > len - 64 ? (len - i) / 64 : 1;
-    out[i] = triangle(phase) * attack * decay * tailFade * 0.54;
-  }
-  return encodeWavPcm16(out);
+  return encodeWavPcm16(decodeVernierPopSamples());
 }
 
 /**

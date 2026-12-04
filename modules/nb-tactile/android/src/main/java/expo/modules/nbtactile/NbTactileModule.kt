@@ -29,7 +29,7 @@ class NbTactileModule : Module() {
   companion object {
     private const val SAMPLE_RATE = 44100
     private const val MAX_STREAMS = 16
-    private const val WAV_VERSION = "v3"
+    private const val WAV_VERSION = "v4"
     private const val TAG = "NbTactile"
   }
 
@@ -204,7 +204,7 @@ class NbTactileModule : Module() {
           buildSweepPcm(0.042, 0.030, 0.036, 220.0, 52.0, 0.80, useTriangle = true)
         }
         vernierSoundId = loadWav(pool, cacheDir, "nb_tac_vernier_$WAV_VERSION.wav") {
-          buildSweepPcm(0.030, 0.022, 0.026, 1520.0, 115.0, 0.68, useTriangle = true)
+          VernierPopAudio.toFloatArray()
         }
         switchSoundId = loadWav(pool, cacheDir, "nb_tac_switch_$WAV_VERSION.wav") {
           buildSweepPcm(0.048, 0.036, 0.042, 540.0, 85.0, 0.76, useTriangle = true)
@@ -244,7 +244,7 @@ class NbTactileModule : Module() {
     val clamped = min(1.0, max(0.0, abs(speedNorm))).toFloat()
     val rate = when (kind) {
       "lut" -> 1.0f + clamped * 0.14f
-      "vernier" -> 1.0f + clamped * 0.31f
+      "vernier" -> 1.0f + clamped * 0.16f
       else -> 1.0f
     }
     val sid = when (kind) {

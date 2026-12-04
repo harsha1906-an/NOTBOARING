@@ -58,7 +58,7 @@ class MechanicalSoundEngine {
   private shutterBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 95 };
   private lutBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 54 };
   private dialBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 48 };
-  private vernierBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 46 };
+  private vernierBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 85 };
   private drumBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 68 };
   private switchBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 64 };
   private boundaryBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 56 };
@@ -86,7 +86,7 @@ class MechanicalSoundEngine {
         const shutterFile = new File(Paths.cache, 'nb_shutter_v6.wav');
         const lutFile = new File(Paths.cache, 'nb_lut_v7.wav');
         const dialFile = new File(Paths.cache, 'nb_dial_v6.wav');
-        const vernierFile = new File(Paths.cache, 'nb_vernier_v6.wav');
+        const vernierFile = new File(Paths.cache, 'nb_vernier_v7.wav');
         const drumFile = new File(Paths.cache, 'nb_drum_v6.wav');
         const switchFile = new File(Paths.cache, 'nb_switch_v6.wav');
         const boundaryFile = new File(Paths.cache, 'nb_boundary_v6.wav');
@@ -169,8 +169,8 @@ class MechanicalSoundEngine {
       );
       this.vernierBank = makeBank(
         Array.from({ length: 10 }, () => this.uris.vernier),
-        46,
-        dialRates,
+        85,
+        lutRates,
       );
       this.drumBank = makeBank([this.uris.drum, this.uris.drum, this.uris.drum], 68);
       this.switchBank = makeBank([this.uris.sw, this.uris.sw, this.uris.sw], 64);
@@ -255,7 +255,7 @@ class MechanicalSoundEngine {
   playVernierTick(speed = 0.12): void {
     const speedNorm = Math.min(1, Math.abs(speed) / 0.45);
     if (nbTactile.trigger('vernier', speedNorm, true, false)) return;
-    const boost = Math.min(0.26, Math.abs(speed) * 1.1);
+    const boost = Math.min(0.14, Math.abs(speed) * 0.55);
     this.playFromBank(this.vernierBank, 0.98 + boost);
   }
 
