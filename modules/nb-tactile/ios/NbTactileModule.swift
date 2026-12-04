@@ -26,8 +26,10 @@ public class NbTactileModule: Module {
   private var heavyGen: UIImpactFeedbackGenerator?
   private var rigidGen: UIImpactFeedbackGenerator?
   private var mediumGen: UIImpactFeedbackGenerator?
+  private var softGen: UIImpactFeedbackGenerator?
   private var lightGen: UIImpactFeedbackGenerator?
   private var notifGen: UINotificationFeedbackGenerator?
+  private var lastVernierAt: TimeInterval = 0
 
   public func definition() -> ModuleDefinition {
     Name("NbTactile")
@@ -64,6 +66,13 @@ public class NbTactileModule: Module {
     }
 
     Function("trigger") { (kind: String, speedNorm: Double, soundEnabled: Bool, hapticEnabled: Bool) in
+      if kind == "vernier" {
+        let now = CACurrentMediaTime()
+        if now - self.lastVernierAt < 0.042 {
+          return
+        }
+        self.lastVernierAt = now
+      }
       if hapticEnabled {
         self.fireHaptic(kind: kind, speedNorm: speedNorm)
       }
@@ -83,6 +92,9 @@ public class NbTactileModule: Module {
     if mediumGen == nil {
       mediumGen = UIImpactFeedbackGenerator(style: .medium)
     }
+    if softGen == nil {
+      softGen = UIImpactFeedbackGenerator(style: .soft)
+    }
     if lightGen == nil {
       lightGen = UIImpactFeedbackGenerator(style: .light)
     }
@@ -92,6 +104,7 @@ public class NbTactileModule: Module {
     heavyGen?.prepare()
     rigidGen?.prepare()
     mediumGen?.prepare()
+    softGen?.prepare()
   }
 
   private func runOnMain(_ work: @escaping () -> Void) {
@@ -112,9 +125,9 @@ public class NbTactileModule: Module {
         self.heavyGen?.impactOccurred(intensity: intensity)
         self.heavyGen?.prepare()
       case "vernier":
-        let intensity = CGFloat(0.76 + clamped * 0.14)
-        self.rigidGen?.impactOccurred(intensity: intensity)
-        self.rigidGen?.prepare()
+        let intensity = CGFloat(0.62 + clamped * 0.16)
+        self.softGen?.impactOccurred(intensity: intensity)
+        self.softGen?.prepare()
       case "drum":
         self.heavyGen?.impactOccurred(intensity: 1.0)
         self.heavyGen?.prepare()

@@ -86,7 +86,7 @@ class MechanicalSoundEngine {
         const shutterFile = new File(Paths.cache, 'nb_shutter_v6.wav');
         const lutFile = new File(Paths.cache, 'nb_lut_v7.wav');
         const dialFile = new File(Paths.cache, 'nb_dial_v6.wav');
-        const vernierFile = new File(Paths.cache, 'nb_vernier_v9.wav');
+        const vernierFile = new File(Paths.cache, 'nb_vernier_v10.wav');
         const drumFile = new File(Paths.cache, 'nb_drum_v6.wav');
         const switchFile = new File(Paths.cache, 'nb_switch_v6.wav');
         const boundaryFile = new File(Paths.cache, 'nb_boundary_v6.wav');
@@ -255,7 +255,7 @@ class MechanicalSoundEngine {
   playVernierTick(speed = 0.12): void {
     const speedNorm = Math.min(1, Math.abs(speed) / 0.45);
     if (nbTactile.trigger('vernier', speedNorm, true, false)) return;
-    const boost = Math.min(0.14, Math.abs(speed) * 0.55);
+    const boost = Math.min(0.05, Math.abs(speed) * 0.12);
     this.playFromBank(this.vernierBank, 0.98 + boost);
   }
 

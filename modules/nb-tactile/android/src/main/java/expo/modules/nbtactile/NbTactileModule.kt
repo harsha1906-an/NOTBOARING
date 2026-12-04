@@ -29,7 +29,7 @@ class NbTactileModule : Module() {
   companion object {
     private const val SAMPLE_RATE = 44100
     private const val MAX_STREAMS = 16
-    private const val WAV_VERSION = "v6"
+    private const val WAV_VERSION = "v7"
     private const val TAG = "NbTactile"
   }
 
@@ -39,6 +39,7 @@ class NbTactileModule : Module() {
   @Volatile private var preparing = false
   @Volatile private var loggedFirstHaptic = false
   @Volatile private var loggedFirstSound = false
+  @Volatile private var lastVernierAtMs = 0L
 
   private var lutSoundId = 0
   private var vernierSoundId = 0
@@ -86,6 +87,13 @@ class NbTactileModule : Module() {
     }
 
     Function("trigger") { kind: String, speedNorm: Double, soundEnabled: Boolean, hapticEnabled: Boolean ->
+      if (kind == "vernier") {
+        val now = System.currentTimeMillis()
+        if (now - lastVernierAtMs < 42L) {
+          return@Function
+        }
+        lastVernierAtMs = now
+      }
       if (hapticEnabled) {
         fireHaptic(kind, speedNorm)
       }
@@ -135,7 +143,22 @@ class NbTactileModule : Module() {
               -1
             )
             "lut" -> VibrationEffect.createOneShot((28L - (clamped * 5).roundToInt()).coerceIn(22L, 30L), 255)
-            "vernier" -> VibrationEffect.createOneShot((20L - (clamped * 4).roundToInt()).coerceIn(15L, 22L), 225)
+            "vernier" -> {
+              var lowTick: VibrationEffect? = null
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                  val supported = vib.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+                  if (supported.isNotEmpty() && supported[0]) {
+                    val scale = (0.38f + clamped.toFloat() * 0.14f).coerceIn(0.32f, 0.55f)
+                    lowTick = VibrationEffect.startComposition()
+                      .addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, scale)
+                      .compose()
+                  }
+                } catch (_: Throwable) {
+                }
+              }
+              lowTick ?: VibrationEffect.createOneShot(11L, 95)
+            }
             "switch" -> VibrationEffect.createOneShot(30L, 255)
             "boundary" -> VibrationEffect.createOneShot(44L, 255)
             "focus" -> VibrationEffect.createOneShot(18L, 235)
@@ -147,7 +170,7 @@ class NbTactileModule : Module() {
           when (kind) {
             "shutter" -> VibrationEffect.createWaveform(longArrayOf(0L, 30L, 18L, 38L), -1)
             "lut" -> VibrationEffect.createOneShot((28L - (clamped * 5).roundToInt()).coerceIn(22L, 30L), VibrationEffect.DEFAULT_AMPLITUDE)
-            "vernier" -> VibrationEffect.createOneShot((20L - (clamped * 4).roundToInt()).coerceIn(15L, 22L), VibrationEffect.DEFAULT_AMPLITUDE)
+            "vernier" -> VibrationEffect.createOneShot(11L, VibrationEffect.DEFAULT_AMPLITUDE)
             "drum" -> VibrationEffect.createOneShot(34L, VibrationEffect.DEFAULT_AMPLITUDE)
             "switch" -> VibrationEffect.createOneShot(28L, VibrationEffect.DEFAULT_AMPLITUDE)
             "boundary" -> VibrationEffect.createOneShot(44L, VibrationEffect.DEFAULT_AMPLITUDE)
@@ -244,9 +267,10 @@ class NbTactileModule : Module() {
     val clamped = min(1.0, max(0.0, abs(speedNorm))).toFloat()
     val rate = when (kind) {
       "lut" -> 1.0f + clamped * 0.14f
-      "vernier" -> 1.0f + clamped * 0.08f
+      "vernier" -> 0.98f + clamped * 0.04f
       else -> 1.0f
     }
+    val volume = if (kind == "vernier") 0.85f else 1.0f
     val sid = when (kind) {
       "lut" -> lutSoundId
       "vernier" -> vernierSoundId
@@ -260,7 +284,7 @@ class NbTactileModule : Module() {
     }
     if (sid != 0) {
       try {
-        val streamId = pool.play(sid, 1.0f, 1.0f, 1, 0, rate)
+        val streamId = pool.play(sid, volume, volume, 1, 0, rate)
         if (!loggedFirstSound) {
           loggedFirstSound = true
           Log.i(TAG, "First sound fired kind=$kind sid=$sid streamId=$streamId")

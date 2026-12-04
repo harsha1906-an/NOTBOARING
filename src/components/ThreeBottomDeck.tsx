@@ -91,14 +91,8 @@ function advanceBottomWheelStops(
   if (stepped > 0) {
     sim.atStopBoundary = false;
     sim.lastCommittedAt = Date.now();
-    const clickSpeed = Math.max(Math.abs(speedHint), stepped * 0.14);
-    for (let i = 0; i < Math.min(4, stepped); i++) {
-      if (i === 0) {
-        emitVernierStopFeedback(clickSpeed);
-      } else {
-        setTimeout(() => emitVernierStopFeedback(clickSpeed), i * 10);
-      }
-    }
+    const clickSpeed = Math.max(Math.abs(speedHint), stepped * 0.12);
+    emitVernierStopFeedback(clickSpeed);
     const snapped = Math.max(p.blueMin, Math.min(p.blueMax, p.blueMin + sim.lastWheelStep * p.blueStep));
     p.onBlueChange(Number(snapped.toFixed(3)));
   }
@@ -603,7 +597,7 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
         }
 
         const wheelDelta = sim.wheelTargetAngle - sim.wheelAngle;
-        sim.wheelAngle += wheelDelta * (sim.draggingWheel ? 0.62 : 0.42);
+        sim.wheelAngle += wheelDelta * (sim.draggingWheel ? 0.38 : 0.24);
         if (
           !sim.draggingWheel &&
           Math.abs(wheelDelta) < 0.001 &&
