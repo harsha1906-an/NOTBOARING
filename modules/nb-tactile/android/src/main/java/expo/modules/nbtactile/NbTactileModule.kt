@@ -29,7 +29,7 @@ class NbTactileModule : Module() {
   companion object {
     private const val SAMPLE_RATE = 44100
     private const val MAX_STREAMS = 16
-    private const val WAV_VERSION = "v4"
+    private const val WAV_VERSION = "v5"
     private const val TAG = "NbTactile"
   }
 
@@ -244,7 +244,7 @@ class NbTactileModule : Module() {
     val clamped = min(1.0, max(0.0, abs(speedNorm))).toFloat()
     val rate = when (kind) {
       "lut" -> 1.0f + clamped * 0.14f
-      "vernier" -> 1.0f + clamped * 0.16f
+      "vernier" -> 1.0f + clamped * 0.08f
       else -> 1.0f
     }
     val sid = when (kind) {
