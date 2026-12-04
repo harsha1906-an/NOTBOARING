@@ -287,14 +287,14 @@ public class NbTactileModule: Module {
 
     if lutBuffers.isEmpty {
       for i in 0..<Self.pitchTiers {
-        let startHz = 1450.0 + (Double(i) / Double(Self.pitchTiers - 1)) * 450.0
+        let startHz = 220.0 + Double(i) * 4.0
         if let b = buildSweepBuffer(
-          durationSec: 0.028,
-          rampSec: 0.022,
-          decaySec: 0.026,
+          durationSec: 0.038,
+          rampSec: 0.030,
+          decaySec: 0.034,
           startHz: startHz,
-          endHz: 110.0,
-          gainPeak: 0.32,
+          endHz: 52.0,
+          gainPeak: 0.38,
           useTriangle: true
         ) {
           lutBuffers.append(b)

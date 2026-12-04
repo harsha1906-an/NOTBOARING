@@ -8,6 +8,7 @@ import {
   generateDrumNotchWav,
   generateFilmAdvanceWav,
   generateFocusLockWav,
+  generateLutTickWav,
   generateShutterWav,
   generateSwitchWav,
   generateVernierTickWav,
@@ -55,6 +56,7 @@ class MechanicalSoundEngine {
   private uris: Record<string, string> = {};
   private enabled = true;
   private shutterBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 95 };
+  private lutBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 54 };
   private dialBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 48 };
   private vernierBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 46 };
   private drumBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 68 };
@@ -82,6 +84,7 @@ class MechanicalSoundEngine {
     this.initPromise = (async () => {
       try {
         const shutterFile = new File(Paths.cache, 'nb_shutter_v6.wav');
+        const lutFile = new File(Paths.cache, 'nb_lut_v7.wav');
         const dialFile = new File(Paths.cache, 'nb_dial_v6.wav');
         const vernierFile = new File(Paths.cache, 'nb_vernier_v6.wav');
         const drumFile = new File(Paths.cache, 'nb_drum_v6.wav');
@@ -92,6 +95,7 @@ class MechanicalSoundEngine {
 
         await Promise.all([
           shutterFile.write(generateShutterWav(1)),
+          lutFile.write(generateLutTickWav()),
           dialFile.write(generateDialTickWav(1)),
           vernierFile.write(generateVernierTickWav()),
           drumFile.write(generateDrumNotchWav()),
@@ -103,6 +107,7 @@ class MechanicalSoundEngine {
 
         this.uris = {
           shutter: shutterFile.uri,
+          lut: lutFile.uri,
           dial: dialFile.uri,
           vernier: vernierFile.uri,
           drum: drumFile.uri,
@@ -149,8 +154,14 @@ class MechanicalSoundEngine {
       }).catch(() => {});
 
       const dialRates = [0.96, 1.0, 1.05, 1.1, 1.16, 1.24, 0.98, 1.04, 1.12, 1.2];
+      const lutRates = [0.98, 1.0, 1.03, 1.06, 1.09, 1.12, 1.0, 1.04, 1.08, 1.11];
       // 10-slot pre-pitched banks never contend with in-flight seekTo(0) even during 60Hz+ fast flicks
       this.shutterBank = makeBank([this.uris.shutter], 95);
+      this.lutBank = makeBank(
+        Array.from({ length: 10 }, () => this.uris.lut),
+        54,
+        lutRates,
+      );
       this.dialBank = makeBank(
         Array.from({ length: 10 }, () => this.uris.dial),
         48,
@@ -233,12 +244,12 @@ class MechanicalSoundEngine {
     this.playFromBank(this.shutterBank, 1);
   }
 
-  /** Continuous velocity-pitched click (matches WebAudio 1450..1900Hz -> 110Hz). */
+  /** Deep toothed gear detent click for the LUT Wheel (matches end-gear heavy mechanical thunk). */
   playLutTick(speed = 0.15): void {
     const speedNorm = Math.min(1, Math.abs(speed) / 0.45);
     if (nbTactile.trigger('lut', speedNorm, true, false)) return;
-    const boost = Math.min(0.28, Math.abs(speed) * 1.1);
-    this.playFromBank(this.dialBank, 0.96 + boost);
+    const boost = Math.min(0.14, Math.abs(speed) * 0.55);
+    this.playFromBank(this.lutBank, 0.98 + boost);
   }
 
   playVernierTick(speed = 0.12): void {

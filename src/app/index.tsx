@@ -682,14 +682,20 @@ export default function CameraScreen() {
       if (minZ < 0.9) {
         stops.push({
           label: '0.5',
-          value: Number(Math.max(minZ, 0.5).toFixed(2)),
+          value: Math.max(minZ, Math.min(maxZ, Number(Math.max(minZ, 0.5).toFixed(2)))),
           displayValue: 0.5,
           useUltraWideOverride: false,
         });
       } else if (ultraWideBackDevice && ultraWideBackDevice.id !== primaryDevice.id) {
         stops.push({
           label: '0.5',
-          value: Number(Math.max(ultraWideBackDevice.minZoom, 1).toFixed(2)),
+          value: Math.max(
+            ultraWideBackDevice.minZoom,
+            Math.min(
+              ultraWideBackDevice.maxZoom,
+              Number(Math.max(ultraWideBackDevice.minZoom, 1).toFixed(2)),
+            ),
+          ),
           displayValue: 0.5,
           useUltraWideOverride: true,
         });
@@ -812,7 +818,8 @@ export default function CameraScreen() {
       const minZ = device?.minZoom ?? 1;
       const maxZ = Math.min(12, device?.maxZoom ?? 8);
       const next = Math.max(minZ, Math.min(maxZ, pinchStartZoom.get() * scale));
-      setZoom(Number(next.toFixed(2)));
+      const clampedRounded = Math.max(minZ, Math.min(maxZ, Number(next.toFixed(2))));
+      setZoom(clampedRounded);
     },
     [device?.maxZoom, device?.minZoom, pinchStartZoom],
   );
@@ -1174,6 +1181,8 @@ export default function CameraScreen() {
   const targetExposure =
     manual.isManual && manual.exposureLocked ? undefined : manual.exposureBias;
   const targetTorchMode = torchOn && cameraPosition === 'back' && device?.hasTorch ? 'on' : 'off';
+  const safeTorchMode = device?.hasTorch ? targetTorchMode : undefined;
+  const safeZoom = device ? Math.max(device.minZoom, Math.min(device.maxZoom, zoom)) : zoom;
 
   const actionsRef = useRef({
     allLuts,
@@ -1365,9 +1374,9 @@ export default function CameraScreen() {
                     enablePreviewSizedOutputBuffers={true}
                     outputs={activeOutputs}
                     constraints={constraints}
-                    zoom={zoom}
+                    zoom={safeZoom}
                     exposure={targetExposure}
-                    torchMode={targetTorchMode}
+                    torchMode={safeTorchMode}
                     nativeGpuParams={nativeGpuParams}
                     onFrame={onFrame}
                     onSessionConfigSelected={handleSessionConfigSelected}

@@ -29,7 +29,7 @@ class NbTactileModule : Module() {
   companion object {
     private const val SAMPLE_RATE = 44100
     private const val MAX_STREAMS = 16
-    private const val WAV_VERSION = "v2"
+    private const val WAV_VERSION = "v3"
     private const val TAG = "NbTactile"
   }
 
@@ -134,7 +134,7 @@ class NbTactileModule : Module() {
               intArrayOf(255, 0, 255, 0, 255),
               -1
             )
-            "lut" -> VibrationEffect.createOneShot((26L - (clamped * 4).roundToInt()).coerceIn(20L, 28L), 255)
+            "lut" -> VibrationEffect.createOneShot((28L - (clamped * 5).roundToInt()).coerceIn(22L, 30L), 255)
             "vernier" -> VibrationEffect.createOneShot((24L - (clamped * 4).roundToInt()).coerceIn(19L, 26L), 255)
             "switch" -> VibrationEffect.createOneShot(30L, 255)
             "boundary" -> VibrationEffect.createOneShot(44L, 255)
@@ -146,7 +146,7 @@ class NbTactileModule : Module() {
           // Standard ERM vibrator motor: needs wider pulse & DEFAULT_AMPLITUDE to spin reliably
           when (kind) {
             "shutter" -> VibrationEffect.createWaveform(longArrayOf(0L, 30L, 18L, 38L), -1)
-            "lut" -> VibrationEffect.createOneShot((26L - (clamped * 4).roundToInt()).coerceIn(20L, 28L), VibrationEffect.DEFAULT_AMPLITUDE)
+            "lut" -> VibrationEffect.createOneShot((28L - (clamped * 5).roundToInt()).coerceIn(22L, 30L), VibrationEffect.DEFAULT_AMPLITUDE)
             "vernier" -> VibrationEffect.createOneShot((24L - (clamped * 4).roundToInt()).coerceIn(18L, 26L), VibrationEffect.DEFAULT_AMPLITUDE)
             "drum" -> VibrationEffect.createOneShot(34L, VibrationEffect.DEFAULT_AMPLITUDE)
             "switch" -> VibrationEffect.createOneShot(28L, VibrationEffect.DEFAULT_AMPLITUDE)
@@ -201,7 +201,7 @@ class NbTactileModule : Module() {
 
         val cacheDir = ctx.cacheDir
         lutSoundId = loadWav(pool, cacheDir, "nb_tac_lut_$WAV_VERSION.wav") {
-          buildSweepPcm(0.032, 0.024, 0.028, 1450.0, 110.0, 0.72, useTriangle = true)
+          buildSweepPcm(0.042, 0.030, 0.036, 220.0, 52.0, 0.80, useTriangle = true)
         }
         vernierSoundId = loadWav(pool, cacheDir, "nb_tac_vernier_$WAV_VERSION.wav") {
           buildSweepPcm(0.030, 0.022, 0.026, 1520.0, 115.0, 0.68, useTriangle = true)
@@ -243,7 +243,8 @@ class NbTactileModule : Module() {
     val pool = soundPool ?: return
     val clamped = min(1.0, max(0.0, abs(speedNorm))).toFloat()
     val rate = when (kind) {
-      "lut", "vernier" -> 1.0f + clamped * 0.31f
+      "lut" -> 1.0f + clamped * 0.14f
+      "vernier" -> 1.0f + clamped * 0.31f
       else -> 1.0f
     }
     val sid = when (kind) {

@@ -104,13 +104,8 @@ function advanceTopDetents(engine: TopDeckEngine, deltaRad: number, speedHint: n
   }
 
   if (hitBoundary) {
-    if (!sim.atStopBoundary) {
-      sim.atStopBoundary = true;
-      if (!triggerNativeDetent('boundary', 1)) {
-        haptics.boundaryBump();
-        soundEngine.playBoundaryThud();
-      }
-    }
+    // End-of-gear simply stops at first/last LUT without a separate boundary thud sound
+    sim.atStopBoundary = true;
   } else if (sim.lastDetentIdx > 0 && sim.lastDetentIdx < maxIdx) {
     sim.atStopBoundary = false;
   }

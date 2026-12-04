@@ -83,6 +83,29 @@ export function generateShutterWav(variantSeed = 1): Uint8Array {
 }
 
 /**
+ * Chunky low-register toothed gear click for the Horizontal LUT Wheel (220Hz -> 52Hz in 30ms).
+ */
+export function generateLutTickWav(): Uint8Array {
+  const durationSec = 0.042;
+  const len = Math.floor(SAMPLE_RATE * durationSec);
+  const out = new Float32Array(len);
+
+  let phase = 0;
+  const dt = 1 / SAMPLE_RATE;
+
+  for (let i = 0; i < len; i++) {
+    const t = i / SAMPLE_RATE;
+    const freq = 52 * Math.pow(220 / 52, Math.max(0, 1 - t / 0.03));
+    phase += Math.PI * 2 * freq * dt;
+    const attack = Math.min(1, t / 0.0009);
+    const decay = Math.exp(-t * 120);
+    const tailFade = i > len - 80 ? (len - i) / 80 : 1;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.64;
+  }
+  return encodeWavPcm16(out);
+}
+
+/**
  * Speed-pitched brass/ceramic ratchet click matching the Three.js WebAudio demo (`1450..1900Hz -> 110Hz` in 22ms).
  */
 export function generateDialTickWav(pitchTier = 1): Uint8Array {
