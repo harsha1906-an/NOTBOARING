@@ -283,7 +283,7 @@
 
       <div class="btn-grid">
         <button id="btnFlick" class="tactile-key">⚡ Test High-Speed Flick</button>
-        <button id="btnSound" class="tactile-key active">🔊 Ratchet Audio: ON</button>
+        <button id="btnSound" class="tactile-key active">🔊 Dial Audio: Decline #4</button>
       </div>
 
       <div class="hint">
@@ -343,8 +343,44 @@
       slideY: 0.56,
     };
 
-    // WebAudio procedural ratchet & switch clack
+    // WebAudio custom decline SFX loader + switch clack
     let audioCtx = null;
+    let customSfxRaw = null;
+    let customSfxBuffer = null;
+    let customSfxDecodePromise = null;
+
+    const customSfxFetchPromise = fetch('./decline-sfx.wav')
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((buf) => {
+        customSfxRaw = buf;
+        return buf;
+      })
+      .catch(() => null);
+
+    async function ensureCustomAudioReady() {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+      if (customSfxBuffer) return customSfxBuffer;
+      if (customSfxDecodePromise) return customSfxDecodePromise;
+      customSfxDecodePromise = (async () => {
+        const raw = customSfxRaw || (await customSfxFetchPromise);
+        if (!raw || !audioCtx) return null;
+        try {
+          customSfxBuffer = await audioCtx.decodeAudioData(raw.slice(0));
+          return customSfxBuffer;
+        } catch {
+          return null;
+        }
+      })();
+      return customSfxDecodePromise;
+    }
+
+    ['pointerdown', 'keydown', 'wheel'].forEach((evt) => {
+      window.addEventListener(evt, () => { void ensureCustomAudioReady(); }, { once: true, passive: true });
+    });
+
     function playSwitchClack(heavy = false) {
       if (!state.audioOn) return;
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -370,20 +406,27 @@
     function playRatchetTick(speed = 0.2) {
       if (!state.audioOn) return;
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      if (audioCtx.state === 'suspended') audioCtx.resume();
-      const now = audioCtx.currentTime;
-      const freqBoost = Math.min(450, Math.abs(speed) * 900);
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
 
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(1450 + freqBoost, now);
-      osc.frequency.exponentialRampToValueAtTime(110, now + 0.022);
-      gain.gain.setValueAtTime(0.14, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.026);
-      osc.connect(gain).connect(audioCtx.destination);
-      osc.start(now);
-      osc.stop(now + 0.028);
+      const playBuffer = (buf) => {
+        const src = audioCtx.createBufferSource();
+        const gain = audioCtx.createGain();
+        src.buffer = buf;
+        src.playbackRate.value = 1.0 + Math.min(0.08, Math.abs(speed) * 0.22);
+        gain.gain.value = 0.85;
+        src.connect(gain).connect(audioCtx.destination);
+        src.start(0);
+      };
+
+      if (customSfxBuffer) {
+        playBuffer(customSfxBuffer);
+      } else {
+        void ensureCustomAudioReady().then((buf) => {
+          if (buf && state.audioOn) {
+            playBuffer(buf);
+          }
+        });
+      }
 
       const led = document.getElementById('detentLed');
       led.classList.add('pulse');
@@ -1008,7 +1051,7 @@
     document.getElementById('btnSound').onclick = (e) => {
       state.audioOn = !state.audioOn;
       e.currentTarget.classList.toggle('active', state.audioOn);
-      e.currentTarget.textContent = state.audioOn ? '🔊 Ratchet Audio: ON' : '🔇 Ratchet Audio: OFF';
+      e.currentTarget.textContent = state.audioOn ? '🔊 Dial Audio: Decline #4' : '🔇 Dial Audio: OFF';
     };
 
     // Resize handling

@@ -586,7 +586,7 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
         if (!sim.draggingWheel) {
           if (Math.abs(sim.wheelVelocity) > 0.002) {
             advanceBottomWheelStops(curEngine, sim.wheelVelocity, sim.wheelVelocity);
-            sim.wheelVelocity *= 0.86;
+            sim.wheelVelocity *= 0.92;
           } else {
             sim.wheelVelocity = 0;
             sim.wheelDragOffsetRad *= 0.65;
@@ -785,9 +785,9 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
         engine.glRefs?.scheduleLoop();
         if (engine.sim.draggingWheel) {
           engine.sim.draggingWheel = false;
-          if (!engine.sim.atStopBoundary && Math.abs(e.velocityY) >= 260) {
-            // Upward flick (negative velocityY) drives positive steps along parameter scale
-            const flick = -e.velocityY * 0.00018;
+          if (!engine.sim.atStopBoundary && Math.abs(e.velocityY) >= 180) {
+            // Match Web UI smooth flick inertia (negative velocityY scrolls parameter scale upward)
+            const flick = -e.velocityY * 0.00022;
             engine.sim.wheelVelocity = Math.max(-MAX_WHEEL_VEL_RAD, Math.min(MAX_WHEEL_VEL_RAD, flick));
           } else {
             engine.sim.wheelVelocity = 0;

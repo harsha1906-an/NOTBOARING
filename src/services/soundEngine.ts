@@ -58,7 +58,7 @@ class MechanicalSoundEngine {
   private shutterBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 95 };
   private lutBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 54 };
   private dialBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 48 };
-  private vernierBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 150 };
+  private vernierBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 310 };
   private drumBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 68 };
   private switchBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 64 };
   private boundaryBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 56 };
@@ -86,7 +86,7 @@ class MechanicalSoundEngine {
         const shutterFile = new File(Paths.cache, 'nb_shutter_v6.wav');
         const lutFile = new File(Paths.cache, 'nb_lut_v7.wav');
         const dialFile = new File(Paths.cache, 'nb_dial_v6.wav');
-        const vernierFile = new File(Paths.cache, 'nb_vernier_v8.wav');
+        const vernierFile = new File(Paths.cache, 'nb_vernier_v9.wav');
         const drumFile = new File(Paths.cache, 'nb_drum_v6.wav');
         const switchFile = new File(Paths.cache, 'nb_switch_v6.wav');
         const boundaryFile = new File(Paths.cache, 'nb_boundary_v6.wav');
@@ -169,7 +169,7 @@ class MechanicalSoundEngine {
       );
       this.vernierBank = makeBank(
         Array.from({ length: 10 }, () => this.uris.vernier),
-        150,
+        310,
         lutRates,
       );
       this.drumBank = makeBank([this.uris.drum, this.uris.drum, this.uris.drum], 68);

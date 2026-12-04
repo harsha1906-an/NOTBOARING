@@ -112,7 +112,7 @@ public class NbTactileModule: Module {
         self.heavyGen?.impactOccurred(intensity: intensity)
         self.heavyGen?.prepare()
       case "vernier":
-        let intensity = CGFloat(0.84 + clamped * 0.16)
+        let intensity = CGFloat(0.76 + clamped * 0.14)
         self.rigidGen?.impactOccurred(intensity: intensity)
         self.rigidGen?.prepare()
       case "drum":

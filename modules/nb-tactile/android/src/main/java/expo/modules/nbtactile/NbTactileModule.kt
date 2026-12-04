@@ -29,7 +29,7 @@ class NbTactileModule : Module() {
   companion object {
     private const val SAMPLE_RATE = 44100
     private const val MAX_STREAMS = 16
-    private const val WAV_VERSION = "v5"
+    private const val WAV_VERSION = "v6"
     private const val TAG = "NbTactile"
   }
 
@@ -135,7 +135,7 @@ class NbTactileModule : Module() {
               -1
             )
             "lut" -> VibrationEffect.createOneShot((28L - (clamped * 5).roundToInt()).coerceIn(22L, 30L), 255)
-            "vernier" -> VibrationEffect.createOneShot((24L - (clamped * 4).roundToInt()).coerceIn(19L, 26L), 255)
+            "vernier" -> VibrationEffect.createOneShot((20L - (clamped * 4).roundToInt()).coerceIn(15L, 22L), 225)
             "switch" -> VibrationEffect.createOneShot(30L, 255)
             "boundary" -> VibrationEffect.createOneShot(44L, 255)
             "focus" -> VibrationEffect.createOneShot(18L, 235)
@@ -147,7 +147,7 @@ class NbTactileModule : Module() {
           when (kind) {
             "shutter" -> VibrationEffect.createWaveform(longArrayOf(0L, 30L, 18L, 38L), -1)
             "lut" -> VibrationEffect.createOneShot((28L - (clamped * 5).roundToInt()).coerceIn(22L, 30L), VibrationEffect.DEFAULT_AMPLITUDE)
-            "vernier" -> VibrationEffect.createOneShot((24L - (clamped * 4).roundToInt()).coerceIn(18L, 26L), VibrationEffect.DEFAULT_AMPLITUDE)
+            "vernier" -> VibrationEffect.createOneShot((20L - (clamped * 4).roundToInt()).coerceIn(15L, 22L), VibrationEffect.DEFAULT_AMPLITUDE)
             "drum" -> VibrationEffect.createOneShot(34L, VibrationEffect.DEFAULT_AMPLITUDE)
             "switch" -> VibrationEffect.createOneShot(28L, VibrationEffect.DEFAULT_AMPLITUDE)
             "boundary" -> VibrationEffect.createOneShot(44L, VibrationEffect.DEFAULT_AMPLITUDE)
