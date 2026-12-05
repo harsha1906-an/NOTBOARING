@@ -31,6 +31,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showHistogram: true,
   hapticsEnabled: true,
   soundEnabled: true,
+  dialAudioProfile: 'soft_tap',
+  hapticProfile: 'pillowy_soft',
+  hapticStrength: 'balanced',
   timerSeconds: 0,
 };
 

@@ -1,4 +1,12 @@
 import { requireOptionalNativeModule } from 'expo-modules-core';
+import type { DialAudioProfile, HapticProfile, HapticStrength } from '@/types/camera';
+
+export const HAPTIC_STRENGTH_VALUES: Record<HapticStrength, number> = {
+  subtle: 0.45,
+  balanced: 0.78,
+  punchy: 1.0,
+  max: 1.25,
+};
 
 export type TactileKind =
   | 'lut'
@@ -15,6 +23,11 @@ export type TactileKind =
 
 interface NbTactileNativeSpec {
   warmUp: () => void;
+  setAudioProfile?: (profile: string) => void;
+  setHapticProfile?: (profile: string) => void;
+  setHapticStrength?: (strength: number) => void;
+  previewDialAudio?: (profile: string) => void;
+  previewHaptic?: (profile: string, strength: number) => void;
   trigger: (kind: string, speedNorm: number, soundEnabled: boolean, hapticEnabled: boolean) => void;
 }
 
@@ -53,6 +66,52 @@ class NbTactileBridge {
 
   isHapticEnabled(): boolean {
     return this.hapticEnabled;
+  }
+
+  setAudioProfile(profile: DialAudioProfile): void {
+    try {
+      getNativeTactile()?.setAudioProfile?.(profile);
+    } catch {
+      // ignore if older native binary
+    }
+  }
+
+  setHapticProfile(profile: HapticProfile): void {
+    try {
+      getNativeTactile()?.setHapticProfile?.(profile);
+    } catch {
+      // ignore if older native binary
+    }
+  }
+
+  setHapticStrength(strength: HapticStrength): void {
+    try {
+      getNativeTactile()?.setHapticStrength?.(HAPTIC_STRENGTH_VALUES[strength] ?? 0.78);
+    } catch {
+      // ignore if older native binary
+    }
+  }
+
+  previewDialAudio(profile: DialAudioProfile): boolean {
+    const mod = getNativeTactile();
+    if (!mod || typeof mod.previewDialAudio !== 'function') return false;
+    try {
+      mod.previewDialAudio(profile);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  previewHaptic(profile: HapticProfile, strength: HapticStrength): boolean {
+    const mod = getNativeTactile();
+    if (!mod || typeof mod.previewHaptic !== 'function') return false;
+    try {
+      mod.previewHaptic(profile, HAPTIC_STRENGTH_VALUES[strength] ?? 0.78);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   warmUp(): void {

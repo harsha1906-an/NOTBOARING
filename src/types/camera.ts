@@ -10,6 +10,18 @@ export type TimerSeconds = 0 | 3 | 10;
 
 export type ControlTab = 'style' | 'exposure' | 'focus' | 'wb' | 'lens';
 
+export type DialAudioProfile = 'soft_tap' | 'soft_pop' | 'decline_warm' | 'brass_detent';
+
+export type HapticProfile =
+  | 'pillowy_soft'
+  | 'crisp_taptic'
+  | 'mechanical_watch'
+  | 'heavy_thump'
+  | 'spring_detent'
+  | 'off';
+
+export type HapticStrength = 'subtle' | 'balanced' | 'punchy' | 'max';
+
 export interface CameraSkin {
   id: string;
   name: string;
@@ -90,6 +102,9 @@ export interface AppSettings {
   showHistogram: boolean;
   hapticsEnabled: boolean;
   soundEnabled: boolean;
+  dialAudioProfile: DialAudioProfile;
+  hapticProfile: HapticProfile;
+  hapticStrength: HapticStrength;
   timerSeconds: TimerSeconds;
 }
 

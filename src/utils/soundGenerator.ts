@@ -1,3 +1,4 @@
+import type { DialAudioProfile } from '@/types/camera';
 import { decodeVernierPopSamples } from '@/utils/vernierPopSample';
 
 const SAMPLE_RATE = 44100;
@@ -135,10 +136,31 @@ export function generateDialTickWav(pitchTier = 1): Uint8Array {
 }
 
 /**
- * Exposure / Vernier dial SFX trimmed from ElevenLabs Soft Satisfying Pop (146ms mono 44.1kHz PCM16).
+ * Exposure / Vernier dial SFX across selectable profiles (`soft_tap`, `soft_pop`, `decline_warm`, `brass_detent`).
  */
-export function generateVernierTickWav(): Uint8Array {
-  return encodeWavPcm16(decodeVernierPopSamples());
+export function generateVernierTickWav(profile: DialAudioProfile = 'soft_tap'): Uint8Array {
+  if (profile !== 'brass_detent') {
+    return encodeWavPcm16(decodeVernierPopSamples(profile));
+  }
+  const durationSec = 0.028;
+  const len = Math.floor(SAMPLE_RATE * durationSec);
+  const out = new Float32Array(len);
+
+  let phase = 0;
+  const dt = 1 / SAMPLE_RATE;
+  const decayK = Math.log(0.3 / 0.001) / 0.026;
+
+  for (let i = 0; i < len; i++) {
+    const t = i / SAMPLE_RATE;
+    const ratio = Math.min(1, t / 0.022);
+    const freq = 1520 * Math.pow(115 / 1520, ratio);
+    phase += Math.PI * 2 * freq * dt;
+    const attack = Math.min(1, t / 0.00035);
+    const decay = Math.exp(-decayK * t);
+    const tailFade = i > len - 64 ? (len - i) / 64 : 1;
+    out[i] = triangle(phase) * attack * decay * tailFade * 0.54;
+  }
+  return encodeWavPcm16(out);
 }
 
 /**

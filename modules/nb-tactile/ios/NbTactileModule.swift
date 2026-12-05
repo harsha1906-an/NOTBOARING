@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import AVFoundation
+import CoreHaptics
 import UIKit
 
 public class NbTactileModule: Module {
@@ -14,7 +15,7 @@ public class NbTactileModule: Module {
   private var engineReady: Bool = false
 
   private var lutBuffers: [AVAudioPCMBuffer] = []
-  private var vernierBuffers: [AVAudioPCMBuffer] = []
+  private var vernierBuffersByProfile: [String: [AVAudioPCMBuffer]] = [:]
   private var switchBuffer: AVAudioPCMBuffer?
   private var drumBuffer: AVAudioPCMBuffer?
   private var shutterBuffer: AVAudioPCMBuffer?
@@ -30,6 +31,10 @@ public class NbTactileModule: Module {
   private var lightGen: UIImpactFeedbackGenerator?
   private var notifGen: UINotificationFeedbackGenerator?
   private var lastVernierAt: TimeInterval = 0
+  private var hapticEngine: CHHapticEngine?
+  private var audioProfile: String = "soft_tap"
+  private var hapticProfile: String = "pillowy_soft"
+  private var hapticStrength: Float = 0.75
 
   public func definition() -> ModuleDefinition {
     Name("NbTactile")
@@ -63,6 +68,32 @@ public class NbTactileModule: Module {
       self.audioQueue.async {
         self.prepareAudioEngine()
       }
+    }
+
+    Function("setAudioProfile") { (profile: String) in
+      self.audioProfile = profile
+    }
+
+    Function("setHapticProfile") { (profile: String) in
+      self.hapticProfile = profile
+    }
+
+    Function("setHapticStrength") { (strength: Double) in
+      self.hapticStrength = Float(min(1.25, max(0.35, strength)))
+    }
+
+    Function("previewDialAudio") { (profile: String) in
+      self.fireVernierSound(profile: profile, speedNorm: 0.2)
+    }
+
+    Function("previewHaptic") { (profile: String, strength: Double) in
+      let prevProf = self.hapticProfile
+      let prevStr = self.hapticStrength
+      self.hapticProfile = profile
+      self.hapticStrength = Float(min(1.25, max(0.35, strength)))
+      self.fireHaptic(kind: "vernier", speedNorm: 0.35)
+      self.hapticProfile = prevProf
+      self.hapticStrength = prevStr
     }
 
     Function("trigger") { (kind: String, speedNorm: Double, soundEnabled: Bool, hapticEnabled: Bool) in
@@ -105,6 +136,137 @@ public class NbTactileModule: Module {
     rigidGen?.prepare()
     mediumGen?.prepare()
     softGen?.prepare()
+    ensureCoreHaptics()
+  }
+
+  private func ensureCoreHaptics() {
+    guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
+    if hapticEngine == nil {
+      do {
+        let eng = try CHHapticEngine()
+        eng.isAutoShutdownEnabled = true
+        eng.resetHandler = { [weak self] in
+          try? self?.hapticEngine?.start()
+        }
+        eng.stoppedHandler = { [weak self] _ in
+          self?.hapticEngine = nil
+        }
+        try eng.start()
+        hapticEngine = eng
+      } catch {
+        hapticEngine = nil
+      }
+    } else {
+      try? hapticEngine?.start()
+    }
+  }
+
+  private func scaled(_ base: Float) -> Float {
+    return min(1.0, max(0.15, base * hapticStrength))
+  }
+
+  private func playCoreHapticsProfile(_ profile: String, speedNorm: Double) -> Bool {
+    guard profile != "off" else { return true }
+    guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return false }
+    ensureCoreHaptics()
+    guard let eng = hapticEngine else { return false }
+    let spd = Float(min(1.0, max(0.0, abs(speedNorm))))
+    var events: [CHHapticEvent] = []
+
+    switch profile {
+    case "pillowy_soft":
+      events = [
+        CHHapticEvent(
+          eventType: .hapticTransient,
+          parameters: [
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: scaled(0.58 + spd * 0.12)),
+            CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.14)
+          ],
+          relativeTime: 0
+        )
+      ]
+    case "crisp_taptic":
+      events = [
+        CHHapticEvent(
+          eventType: .hapticTransient,
+          parameters: [
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: scaled(0.86 + spd * 0.12)),
+            CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.88)
+          ],
+          relativeTime: 0
+        )
+      ]
+    case "mechanical_watch":
+      events = [
+        CHHapticEvent(
+          eventType: .hapticTransient,
+          parameters: [
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: scaled(0.86)),
+            CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.78)
+          ],
+          relativeTime: 0
+        ),
+        CHHapticEvent(
+          eventType: .hapticTransient,
+          parameters: [
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: scaled(0.46)),
+            CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.30)
+          ],
+          relativeTime: 0.012
+        )
+      ]
+    case "heavy_thump":
+      events = [
+        CHHapticEvent(
+          eventType: .hapticTransient,
+          parameters: [
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: scaled(0.98)),
+            CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.20)
+          ],
+          relativeTime: 0
+        ),
+        CHHapticEvent(
+          eventType: .hapticContinuous,
+          parameters: [
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: scaled(0.62)),
+            CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.08)
+          ],
+          relativeTime: 0.002,
+          duration: 0.022
+        )
+      ]
+    case "spring_detent":
+      events = [
+        CHHapticEvent(
+          eventType: .hapticContinuous,
+          parameters: [
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: scaled(0.48)),
+            CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.24)
+          ],
+          relativeTime: 0,
+          duration: 0.013
+        ),
+        CHHapticEvent(
+          eventType: .hapticTransient,
+          parameters: [
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: scaled(0.88)),
+            CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.72)
+          ],
+          relativeTime: 0.013
+        )
+      ]
+    default:
+      return false
+    }
+
+    do {
+      let pattern = try CHHapticPattern(events: events, parameters: [])
+      let player = try eng.makePlayer(with: pattern)
+      try player.start(atTime: CHHapticTimeImmediate)
+      return true
+    } catch {
+      return false
+    }
   }
 
   private func runOnMain(_ work: @escaping () -> Void) {
@@ -117,32 +279,48 @@ public class NbTactileModule: Module {
 
   private func fireHaptic(kind: String, speedNorm: Double) {
     let clamped = min(1.0, max(0.0, abs(speedNorm)))
+    if kind == "vernier" && self.hapticProfile == "off" { return }
     runOnMain {
       self.prepareHaptics()
+      let strScale = CGFloat(min(1.0, max(0.25, Double(self.hapticStrength))))
       switch kind {
       case "lut":
-        let intensity = CGFloat(0.88 + clamped * 0.12)
+        let intensity = CGFloat(0.88 + clamped * 0.12) * strScale
         self.heavyGen?.impactOccurred(intensity: intensity)
         self.heavyGen?.prepare()
       case "vernier":
-        let intensity = CGFloat(0.62 + clamped * 0.16)
-        self.softGen?.impactOccurred(intensity: intensity)
-        self.softGen?.prepare()
+        if self.playCoreHapticsProfile(self.hapticProfile, speedNorm: clamped) {
+          return
+        }
+        switch self.hapticProfile {
+        case "crisp_taptic":
+          self.rigidGen?.impactOccurred(intensity: min(1.0, CGFloat(0.88 + clamped * 0.12) * strScale))
+          self.rigidGen?.prepare()
+        case "heavy_thump":
+          self.heavyGen?.impactOccurred(intensity: min(1.0, strScale))
+          self.heavyGen?.prepare()
+        case "mechanical_watch", "spring_detent":
+          self.mediumGen?.impactOccurred(intensity: min(1.0, CGFloat(0.82) * strScale))
+          self.mediumGen?.prepare()
+        default:
+          self.softGen?.impactOccurred(intensity: min(1.0, CGFloat(0.66 + clamped * 0.14) * strScale))
+          self.softGen?.prepare()
+        }
       case "drum":
-        self.heavyGen?.impactOccurred(intensity: 1.0)
+        self.heavyGen?.impactOccurred(intensity: strScale)
         self.heavyGen?.prepare()
       case "switch":
-        self.rigidGen?.impactOccurred(intensity: 0.95)
+        self.rigidGen?.impactOccurred(intensity: min(1.0, 0.95 * strScale))
         self.rigidGen?.prepare()
       case "shutter":
-        self.heavyGen?.impactOccurred(intensity: 1.0)
+        self.heavyGen?.impactOccurred(intensity: strScale)
         self.heavyGen?.prepare()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.026) {
-          self.rigidGen?.impactOccurred(intensity: 0.92)
+          self.rigidGen?.impactOccurred(intensity: min(1.0, 0.92 * strScale))
           self.rigidGen?.prepare()
         }
       case "boundary":
-        self.heavyGen?.impactOccurred(intensity: 1.0)
+        self.heavyGen?.impactOccurred(intensity: strScale)
         self.heavyGen?.prepare()
       case "focus":
         self.lightGen?.impactOccurred(intensity: 0.72)
@@ -313,11 +491,30 @@ public class NbTactileModule: Module {
           lutBuffers.append(b)
         }
       }
-      if vernierBuffers.isEmpty {
-        vernierBuffers = VernierPopAudio.makeBuffers(
-          pitchTiers: Self.pitchTiers,
-          sampleRate: Self.sampleRate
-        )
+      if vernierBuffersByProfile.isEmpty {
+        for prof in ["soft_tap", "soft_pop", "decline_warm"] {
+          vernierBuffersByProfile[prof] = VernierPopAudio.makeBuffers(
+            profile: prof,
+            pitchTiers: Self.pitchTiers,
+            sampleRate: Self.sampleRate
+          )
+        }
+        var brass: [AVAudioPCMBuffer] = []
+        for i in 0..<Self.pitchTiers {
+          let startHz = 1520.0 + (Double(i) / Double(Self.pitchTiers - 1)) * 450.0
+          if let b = buildSweepBuffer(
+            durationSec: 0.028,
+            rampSec: 0.022,
+            decaySec: 0.026,
+            startHz: startHz,
+            endHz: 115.0,
+            gainPeak: 0.30,
+            useTriangle: true
+          ) {
+            brass.append(b)
+          }
+        }
+        vernierBuffersByProfile["brass_detent"] = brass
       }
       switchBuffer = buildSweepBuffer(
         durationSec: 0.044,
@@ -406,7 +603,36 @@ public class NbTactileModule: Module {
     }
   }
 
+  private func fireVernierSound(profile: String, speedNorm: Double) {
+    let clamped = min(1.0, max(0.0, abs(speedNorm)))
+    audioQueue.async {
+      self.prepareAudioEngine()
+      guard self.engineReady, let eng = self.engine, !self.players.isEmpty else { return }
+      if !eng.isRunning {
+        do {
+          try eng.start()
+        } catch {
+          return
+        }
+      }
+      let tier = min(Self.pitchTiers - 1, max(0, Int(round(clamped * Double(Self.pitchTiers - 1)))))
+      let list = self.vernierBuffersByProfile[profile] ?? self.vernierBuffersByProfile["soft_tap"] ?? []
+      guard !list.isEmpty else { return }
+      let playBuf = list[tier]
+      let voice = self.players[self.nextVoiceIdx]
+      self.nextVoiceIdx = (self.nextVoiceIdx + 1) % self.players.count
+      voice.scheduleBuffer(playBuf, at: nil, options: .interrupts, completionHandler: nil)
+      if !voice.isPlaying {
+        voice.play()
+      }
+    }
+  }
+
   private func fireSound(kind: String, speedNorm: Double) {
+    if kind == "vernier" {
+      fireVernierSound(profile: audioProfile, speedNorm: speedNorm)
+      return
+    }
     let clamped = min(1.0, max(0.0, abs(speedNorm)))
     audioQueue.async {
       self.prepareAudioEngine()
@@ -424,8 +650,6 @@ public class NbTactileModule: Module {
       switch kind {
       case "lut":
         buffer = self.lutBuffers.isEmpty ? nil : self.lutBuffers[tier]
-      case "vernier":
-        buffer = self.vernierBuffers.isEmpty ? nil : self.vernierBuffers[tier]
       case "switch":
         buffer = self.switchBuffer
       case "drum":

@@ -281,9 +281,19 @@
         </div>
       </div>
 
+      <div>
+        <div class="group-label">Dial Sound Profile (Compare Live)</div>
+        <div class="btn-grid" id="soundProfiles">
+          <button class="tactile-key active" data-sound="soft_tap">✨ Soft UI Tap</button>
+          <button class="tactile-key" data-sound="soft_pop">🫧 Soft Pop</button>
+          <button class="tactile-key" data-sound="decline_warm">🎵 Warm Decline</button>
+          <button class="tactile-key" data-sound="brass_detent">⚙️ Steel Ratchet</button>
+        </div>
+      </div>
+
       <div class="btn-grid">
         <button id="btnFlick" class="tactile-key">⚡ Test High-Speed Flick</button>
-        <button id="btnSound" class="tactile-key active">🔊 Dial Audio: Soft Pop</button>
+        <button id="btnSound" class="tactile-key active">🔊 Dial Audio: ON</button>
       </div>
 
       <div class="hint">
@@ -329,6 +339,7 @@
       snapStrength: 0.75,
       metalOverride: 0.18,
       audioOn: true,
+      soundProfile: 'soft_tap',
       angle: 0,
       velocity: 0,
       dragging: false,
@@ -343,42 +354,48 @@
       slideY: 0.56,
     };
 
-    // WebAudio custom decline SFX loader + switch clack
+    // WebAudio multi-profile SFX loader + switch clack
     let audioCtx = null;
-    let customSfxRaw = null;
-    let customSfxBuffer = null;
-    let customSfxDecodePromise = null;
+    const SOUND_URLS = {
+      soft_tap: './soft-tap-sfx.wav',
+      soft_pop: './soft-pop-sfx.wav',
+      decline_warm: './decline-sfx.wav',
+    };
+    const rawCache = {};
+    const bufCache = {};
+    const decodePromises = {};
 
-    const customSfxFetchPromise = fetch('./soft-pop-sfx.wav')
-      .then((res) => (res.ok ? res.arrayBuffer() : null))
-      .then((buf) => {
-        customSfxRaw = buf;
-        return buf;
-      })
-      .catch(() => null);
+    Object.entries(SOUND_URLS).forEach(([k, url]) => {
+      rawCache[k] = fetch(url)
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null);
+    });
 
-    async function ensureCustomAudioReady() {
+    async function ensureCustomAudioReady(profile = state.soundProfile) {
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === 'suspended') {
         audioCtx.resume().catch(() => {});
       }
-      if (customSfxBuffer) return customSfxBuffer;
-      if (customSfxDecodePromise) return customSfxDecodePromise;
-      customSfxDecodePromise = (async () => {
-        const raw = customSfxRaw || (await customSfxFetchPromise);
+      if (profile === 'brass_detent') return null;
+      if (bufCache[profile]) return bufCache[profile];
+      if (decodePromises[profile]) return decodePromises[profile];
+      decodePromises[profile] = (async () => {
+        const raw = await rawCache[profile];
         if (!raw || !audioCtx) return null;
         try {
-          customSfxBuffer = await audioCtx.decodeAudioData(raw.slice(0));
-          return customSfxBuffer;
+          bufCache[profile] = await audioCtx.decodeAudioData(raw.slice(0));
+          return bufCache[profile];
         } catch {
           return null;
         }
       })();
-      return customSfxDecodePromise;
+      return decodePromises[profile];
     }
 
     ['pointerdown', 'keydown', 'wheel'].forEach((evt) => {
-      window.addEventListener(evt, () => { void ensureCustomAudioReady(); }, { once: true, passive: true });
+      window.addEventListener(evt, () => {
+        Object.keys(SOUND_URLS).forEach((k) => { void ensureCustomAudioReady(k); });
+      }, { once: true, passive: true });
     });
 
     function playSwitchClack(heavy = false) {
@@ -408,24 +425,37 @@
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
 
-      const playBuffer = (buf) => {
-        const src = audioCtx.createBufferSource();
+      const prof = state.soundProfile;
+      if (prof === 'brass_detent') {
+        const now = audioCtx.currentTime;
+        const freqBoost = Math.min(450, Math.abs(speed) * 900);
+        const osc = audioCtx.createOscillator();
         const gain = audioCtx.createGain();
-        src.buffer = buf;
-        src.playbackRate.value = 0.98 + Math.min(0.05, Math.abs(speed) * 0.14);
-        gain.gain.value = 0.85;
-        src.connect(gain).connect(audioCtx.destination);
-        src.start(0);
-      };
-
-      if (customSfxBuffer) {
-        playBuffer(customSfxBuffer);
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(1450 + freqBoost, now);
+        osc.frequency.exponentialRampToValueAtTime(110, now + 0.022);
+        gain.gain.setValueAtTime(0.14, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.026);
+        osc.connect(gain).connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.028);
       } else {
-        void ensureCustomAudioReady().then((buf) => {
-          if (buf && state.audioOn) {
-            playBuffer(buf);
-          }
-        });
+        const playBuffer = (buf) => {
+          const src = audioCtx.createBufferSource();
+          const gain = audioCtx.createGain();
+          src.buffer = buf;
+          src.playbackRate.value = 0.98 + Math.min(0.05, Math.abs(speed) * 0.14);
+          gain.gain.value = 0.85;
+          src.connect(gain).connect(audioCtx.destination);
+          src.start(0);
+        };
+        if (bufCache[prof]) {
+          playBuffer(bufCache[prof]);
+        } else {
+          void ensureCustomAudioReady(prof).then((buf) => {
+            if (buf && state.audioOn) playBuffer(buf);
+          });
+        }
       }
 
       const led = document.getElementById('detentLed');
@@ -1044,6 +1074,15 @@
     document.getElementById('btnToggleAuto').onclick = toggleAutoManual;
     document.getElementById('btnToggleSlide').onclick = toggleSlideSwitch;
 
+    document.querySelectorAll('#soundProfiles .tactile-key').forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll('#soundProfiles .tactile-key').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.soundProfile = btn.dataset.sound;
+        playRatchetTick(0.2);
+      };
+    });
+
     document.getElementById('btnFlick').onclick = () => {
       state.velocity = (Math.random() > 0.5 ? 1 : -1) * 0.28;
     };
@@ -1051,7 +1090,7 @@
     document.getElementById('btnSound').onclick = (e) => {
       state.audioOn = !state.audioOn;
       e.currentTarget.classList.toggle('active', state.audioOn);
-      e.currentTarget.textContent = state.audioOn ? '🔊 Dial Audio: Soft Pop' : '🔇 Dial Audio: OFF';
+      e.currentTarget.textContent = state.audioOn ? '🔊 Dial Audio: ON' : '🔇 Dial Audio: OFF';
     };
 
     // Resize handling

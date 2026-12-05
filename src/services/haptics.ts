@@ -1,17 +1,57 @@
 import * as Haptics from 'expo-haptics';
 import { Platform } from 'react-native';
 import { nbTactile } from '@/services/nbTactile';
+import type { HapticProfile, HapticStrength } from '@/types/camera';
 
 const IS_ANDROID = Platform.OS === 'android';
 
 class HapticEngine {
   private enabled = true;
+  private profile: HapticProfile = 'pillowy_soft';
+  private strength: HapticStrength = 'balanced';
   private lastLutTickAt = 0;
   private lastVernierTickAt = 0;
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     nbTactile.setHapticEnabled(enabled);
+  }
+
+  setProfile(profile: HapticProfile): void {
+    this.profile = profile;
+    nbTactile.setHapticProfile(profile);
+  }
+
+  setStrength(strength: HapticStrength): void {
+    this.strength = strength;
+    nbTactile.setHapticStrength(strength);
+  }
+
+  previewProfile(profile: HapticProfile, strength: HapticStrength): void {
+    if (profile === 'off') return;
+    if (nbTactile.previewHaptic(profile, strength)) return;
+    this.fallbackVernierFeedback(profile);
+  }
+
+  private fallbackVernierFeedback(profile: HapticProfile): void {
+    if (profile === 'off') return;
+    if (profile === 'crisp_taptic') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+    } else if (profile === 'heavy_thump') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+    } else if (profile === 'mechanical_watch') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid).catch(() => {});
+      this.schedule(14, () => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft).catch(() => {});
+      });
+    } else if (profile === 'spring_detent') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      this.schedule(14, () => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+      });
+    } else {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft).catch(() => {});
+    }
   }
 
   private schedule(delayMs: number, fn: () => void): void {
@@ -43,23 +83,13 @@ class HapticEngine {
 
   /** Crisp precision steel caliper tick for the Blue Vertical Value Wheel & precision steppers. */
   vernierDialTick(speed = 0): void {
-    if (!this.enabled) return;
+    if (!this.enabled || this.profile === 'off') return;
     const speedNorm = Math.min(1, Math.abs(speed) / 0.45);
     if (nbTactile.trigger('vernier', speedNorm, false, true)) return;
     const now = Date.now();
-    if (now - this.lastVernierTickAt < 4) return;
+    if (now - this.lastVernierTickAt < 38) return;
     this.lastVernierTickAt = now;
-
-    const fast = Math.abs(speed) > 0.14;
-    if (IS_ANDROID) {
-      Haptics.impactAsync(
-        fast ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Medium,
-      ).catch(() => {});
-      return;
-    }
-    Haptics.impactAsync(
-      fast ? Haptics.ImpactFeedbackStyle.Heavy : Haptics.ImpactFeedbackStyle.Rigid,
-    ).catch(() => {});
+    this.fallbackVernierFeedback(this.profile);
   }
 
   /** Backwards-compatible dial detent alias mapped to sharp mechanical tick. */

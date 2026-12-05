@@ -34,7 +34,36 @@ import {
 } from '@/constants/skins';
 import { useCameraStore } from '@/context/CameraStoreContext';
 import { haptics } from '@/services/haptics';
-import type { CaptureFormat } from '@/types/camera';
+import { soundEngine } from '@/services/soundEngine';
+import type {
+  CaptureFormat,
+  DialAudioProfile,
+  HapticProfile,
+  HapticStrength,
+} from '@/types/camera';
+
+const AUDIO_PROFILES: { id: DialAudioProfile; title: string; desc: string }[] = [
+  { id: 'soft_tap', title: 'Soft UI Tap', desc: '39ms crisp cushion tap — zero overlap on fast flicks.' },
+  { id: 'soft_pop', title: 'Soft Satisfying Pop', desc: '146ms rounded tactile bubble pop.' },
+  { id: 'decline_warm', title: 'Warm Decline Tone', desc: '308ms mellow descending Studio chime.' },
+  { id: 'brass_detent', title: 'Steel Caliper Ratchet', desc: '28ms classic mechanical dial tick.' },
+];
+
+const HAPTIC_PROFILES: { id: HapticProfile; title: string; desc: string }[] = [
+  { id: 'pillowy_soft', title: 'Pillowy Soft', desc: 'Low rounded Taptic/LRA pulse — silky & gentle.' },
+  { id: 'crisp_taptic', title: 'Apple Crisp', desc: 'Tight high-definition optical click.' },
+  { id: 'mechanical_watch', title: 'Swiss Watch Crown', desc: 'Dual micro-escapement bezel gear notch.' },
+  { id: 'heavy_thump', title: 'Deep Thud', desc: 'Warm low-frequency flagship X-axis knock.' },
+  { id: 'spring_detent', title: 'Magnetic Snap', desc: 'Micro-ramp pull locking into each stop.' },
+  { id: 'off', title: 'Off (Sound Only)', desc: 'Disable dial vibration; keep other controls active.' },
+];
+
+const HAPTIC_STRENGTHS: { id: HapticStrength; label: string }[] = [
+  { id: 'subtle', label: 'Subtle' },
+  { id: 'balanced', label: 'Balanced' },
+  { id: 'punchy', label: 'Punchy' },
+  { id: 'max', label: 'Max' },
+];
 
 export default function SettingsScreen() {
   const {
@@ -276,6 +305,103 @@ export default function SettingsScreen() {
                 </Pressable>
               );
             })}
+          </View>
+
+          {/* EXPOSURE DIAL AUDIO STUDIO */}
+          <Text style={[styles.sectionLabel, { color: skin.textMuted }]}>
+            EXPOSURE DIAL AUDIO (TAP TO PREVIEW)
+          </Text>
+          <View style={[styles.card, { backgroundColor: skin.bodySurface }]}>
+            {AUDIO_PROFILES.map((opt) => {
+              const active = (settings.dialAudioProfile ?? 'soft_tap') === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  onPress={() => {
+                    updateSettings({ dialAudioProfile: opt.id });
+                    soundEngine.previewDialProfile(opt.id);
+                    haptics.previewProfile(
+                      settings.hapticProfile ?? 'pillowy_soft',
+                      settings.hapticStrength ?? 'balanced',
+                    );
+                  }}
+                  style={[
+                    styles.formatRow,
+                    active && { backgroundColor: skin.bodyElevated, borderColor: skin.accent },
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowTitle, { color: skin.textPrimary }]}>{opt.title}</Text>
+                    <Text style={[styles.rowDesc, { color: skin.textMuted }]}>{opt.desc}</Text>
+                  </View>
+                  {active ? <Check size={18} color={skin.accent} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {/* TAPTIC / LINEAR MOTOR STUDIO */}
+          <Text style={[styles.sectionLabel, { color: skin.textMuted }]}>
+            TAPTIC / HAPTIC ENGINE STYLE (TAP TO FEEL)
+          </Text>
+          <View style={[styles.card, { backgroundColor: skin.bodySurface }]}>
+            {HAPTIC_PROFILES.map((opt) => {
+              const active = (settings.hapticProfile ?? 'pillowy_soft') === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  onPress={() => {
+                    updateSettings({ hapticProfile: opt.id });
+                    haptics.previewProfile(opt.id, settings.hapticStrength ?? 'balanced');
+                  }}
+                  style={[
+                    styles.formatRow,
+                    active && { backgroundColor: skin.bodyElevated, borderColor: skin.accent },
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowTitle, { color: skin.textPrimary }]}>{opt.title}</Text>
+                    <Text style={[styles.rowDesc, { color: skin.textMuted }]}>{opt.desc}</Text>
+                  </View>
+                  {active ? <Check size={18} color={skin.accent} /> : null}
+                </Pressable>
+              );
+            })}
+            <View style={styles.strengthBlock}>
+              <Text style={[styles.rowDesc, { color: skin.textMuted, marginBottom: 6 }]}>
+                MOTOR STRENGTH
+              </Text>
+              <View style={styles.strengthRow}>
+                {HAPTIC_STRENGTHS.map((st) => {
+                  const active = (settings.hapticStrength ?? 'balanced') === st.id;
+                  return (
+                    <Pressable
+                      key={st.id}
+                      onPress={() => {
+                        updateSettings({ hapticStrength: st.id });
+                        haptics.previewProfile(settings.hapticProfile ?? 'pillowy_soft', st.id);
+                      }}
+                      style={[
+                        styles.strengthPill,
+                        {
+                          backgroundColor: active ? skin.accent : skin.bodyBg,
+                          borderColor: active ? skin.accent : skin.bodyBevelLight,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.strengthLabel,
+                          { color: active ? '#FFF' : skin.textPrimary },
+                        ]}
+                      >
+                        {st.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
           </View>
 
           {/* HARDWARE & UX TOGGLES */}
@@ -535,6 +661,27 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 10,
     paddingVertical: 9,
+  },
+  strengthBlock: {
+    paddingHorizontal: 10,
+    paddingTop: 6,
+    paddingBottom: 8,
+  },
+  strengthRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  strengthPill: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  strengthLabel: {
+    fontSize: 12,
+    fontWeight: '800',
   },
   achRow: {
     flexDirection: 'row',

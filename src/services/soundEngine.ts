@@ -2,6 +2,7 @@ import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import type { AudioPlayer } from 'expo-audio';
 import { File, Paths } from 'expo-file-system';
 import { nbTactile } from '@/services/nbTactile';
+import type { DialAudioProfile } from '@/types/camera';
 import {
   generateBoundaryThudWav,
   generateDialTickWav,
@@ -58,7 +59,13 @@ class MechanicalSoundEngine {
   private shutterBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 95 };
   private lutBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 54 };
   private dialBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 48 };
-  private vernierBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 155 };
+  private vernierBanks: Record<DialAudioProfile, PooledAudioBank> = {
+    soft_tap: { slots: [], nextIdx: 0, rewindDelayMs: 48 },
+    soft_pop: { slots: [], nextIdx: 0, rewindDelayMs: 155 },
+    decline_warm: { slots: [], nextIdx: 0, rewindDelayMs: 310 },
+    brass_detent: { slots: [], nextIdx: 0, rewindDelayMs: 48 },
+  };
+  private dialAudioProfile: DialAudioProfile = 'soft_tap';
   private drumBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 68 };
   private switchBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 64 };
   private boundaryBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 56 };
@@ -69,6 +76,20 @@ class MechanicalSoundEngine {
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     nbTactile.setSoundEnabled(enabled);
+  }
+
+  setDialAudioProfile(profile: DialAudioProfile): void {
+    this.dialAudioProfile = profile;
+    nbTactile.setAudioProfile(profile);
+  }
+
+  previewDialProfile(profile: DialAudioProfile): void {
+    if (nbTactile.previewDialAudio(profile)) return;
+    const bank = this.vernierBanks[profile] ?? this.vernierBanks.soft_tap;
+    const wasEnabled = this.enabled;
+    this.enabled = true;
+    this.playFromBank(bank, 1.0);
+    this.enabled = wasEnabled;
   }
 
   /** Pre-warms native NbTactile synthesizer, or pre-writes fallback WAVs if native module absent. */
@@ -86,7 +107,10 @@ class MechanicalSoundEngine {
         const shutterFile = new File(Paths.cache, 'nb_shutter_v6.wav');
         const lutFile = new File(Paths.cache, 'nb_lut_v7.wav');
         const dialFile = new File(Paths.cache, 'nb_dial_v6.wav');
-        const vernierFile = new File(Paths.cache, 'nb_vernier_v11.wav');
+        const vTapFile = new File(Paths.cache, 'nb_vtap_v12.wav');
+        const vPopFile = new File(Paths.cache, 'nb_vpop_v12.wav');
+        const vDecFile = new File(Paths.cache, 'nb_vdec_v12.wav');
+        const vBrassFile = new File(Paths.cache, 'nb_vbrass_v12.wav');
         const drumFile = new File(Paths.cache, 'nb_drum_v6.wav');
         const switchFile = new File(Paths.cache, 'nb_switch_v6.wav');
         const boundaryFile = new File(Paths.cache, 'nb_boundary_v6.wav');
@@ -97,7 +121,10 @@ class MechanicalSoundEngine {
           shutterFile.write(generateShutterWav(1)),
           lutFile.write(generateLutTickWav()),
           dialFile.write(generateDialTickWav(1)),
-          vernierFile.write(generateVernierTickWav()),
+          vTapFile.write(generateVernierTickWav('soft_tap')),
+          vPopFile.write(generateVernierTickWav('soft_pop')),
+          vDecFile.write(generateVernierTickWav('decline_warm')),
+          vBrassFile.write(generateVernierTickWav('brass_detent')),
           drumFile.write(generateDrumNotchWav()),
           switchFile.write(generateSwitchWav()),
           boundaryFile.write(generateBoundaryThudWav()),
@@ -109,7 +136,10 @@ class MechanicalSoundEngine {
           shutter: shutterFile.uri,
           lut: lutFile.uri,
           dial: dialFile.uri,
-          vernier: vernierFile.uri,
+          vtap: vTapFile.uri,
+          vpop: vPopFile.uri,
+          vdec: vDecFile.uri,
+          vbrass: vBrassFile.uri,
           drum: drumFile.uri,
           sw: switchFile.uri,
           boundary: boundaryFile.uri,
@@ -167,11 +197,12 @@ class MechanicalSoundEngine {
         48,
         dialRates,
       );
-      this.vernierBank = makeBank(
-        Array.from({ length: 10 }, () => this.uris.vernier),
-        155,
-        lutRates,
-      );
+      this.vernierBanks = {
+        soft_tap: makeBank(Array.from({ length: 10 }, () => this.uris.vtap), 48, lutRates),
+        soft_pop: makeBank(Array.from({ length: 8 }, () => this.uris.vpop), 155, lutRates),
+        decline_warm: makeBank(Array.from({ length: 8 }, () => this.uris.vdec), 310, lutRates),
+        brass_detent: makeBank(Array.from({ length: 10 }, () => this.uris.vbrass), 48, dialRates),
+      };
       this.drumBank = makeBank([this.uris.drum, this.uris.drum, this.uris.drum], 68);
       this.switchBank = makeBank([this.uris.sw, this.uris.sw, this.uris.sw], 64);
       this.boundaryBank = makeBank([this.uris.boundary, this.uris.boundary], 56);
@@ -256,7 +287,8 @@ class MechanicalSoundEngine {
     const speedNorm = Math.min(1, Math.abs(speed) / 0.45);
     if (nbTactile.trigger('vernier', speedNorm, true, false)) return;
     const boost = Math.min(0.05, Math.abs(speed) * 0.12);
-    this.playFromBank(this.vernierBank, 0.98 + boost);
+    const bank = this.vernierBanks[this.dialAudioProfile] ?? this.vernierBanks.soft_tap;
+    this.playFromBank(bank, this.dialAudioProfile === 'brass_detent' ? 1.0 + boost * 4 : 0.98 + boost);
   }
 
   playDialTick(): void {

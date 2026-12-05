@@ -78,7 +78,10 @@ export function CameraStoreProvider({ children }: { children: React.ReactNode })
       ]);
       if (!mounted) return;
       haptics.setEnabled(loadedSettings.hapticsEnabled);
+      haptics.setProfile(loadedSettings.hapticProfile);
+      haptics.setStrength(loadedSettings.hapticStrength);
       soundEngine.setEnabled(loadedSettings.soundEnabled);
+      soundEngine.setDialAudioProfile(loadedSettings.dialAudioProfile);
       setSettings(loadedSettings);
       setCustomLuts(loadedLuts);
       setGallery(loadedGallery);
@@ -118,8 +121,17 @@ export function CameraStoreProvider({ children }: { children: React.ReactNode })
       if (patch.hapticsEnabled !== undefined) {
         haptics.setEnabled(patch.hapticsEnabled);
       }
+      if (patch.hapticProfile !== undefined) {
+        haptics.setProfile(patch.hapticProfile);
+      }
+      if (patch.hapticStrength !== undefined) {
+        haptics.setStrength(patch.hapticStrength);
+      }
       if (patch.soundEnabled !== undefined) {
         soundEngine.setEnabled(patch.soundEnabled);
+      }
+      if (patch.dialAudioProfile !== undefined) {
+        soundEngine.setDialAudioProfile(patch.dialAudioProfile);
       }
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
