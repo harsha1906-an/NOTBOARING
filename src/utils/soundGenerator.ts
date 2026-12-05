@@ -135,7 +135,7 @@ export function generateDialTickWav(pitchTier = 1): Uint8Array {
 }
 
 /**
- * Exposure / Vernier dial SFX trimmed from custom UI decline sample (306ms mono 44.1kHz PCM16).
+ * Exposure / Vernier dial SFX trimmed from ElevenLabs Soft Satisfying Pop (146ms mono 44.1kHz PCM16).
  */
 export function generateVernierTickWav(): Uint8Array {
   return encodeWavPcm16(decodeVernierPopSamples());

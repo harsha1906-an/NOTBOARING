@@ -29,7 +29,7 @@ class NbTactileModule : Module() {
   companion object {
     private const val SAMPLE_RATE = 44100
     private const val MAX_STREAMS = 16
-    private const val WAV_VERSION = "v7"
+    private const val WAV_VERSION = "v8"
     private const val TAG = "NbTactile"
   }
 

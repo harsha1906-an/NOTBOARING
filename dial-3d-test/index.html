@@ -283,7 +283,7 @@
 
       <div class="btn-grid">
         <button id="btnFlick" class="tactile-key">⚡ Test High-Speed Flick</button>
-        <button id="btnSound" class="tactile-key active">🔊 Dial Audio: Decline #4</button>
+        <button id="btnSound" class="tactile-key active">🔊 Dial Audio: Soft Pop</button>
       </div>
 
       <div class="hint">
@@ -349,7 +349,7 @@
     let customSfxBuffer = null;
     let customSfxDecodePromise = null;
 
-    const customSfxFetchPromise = fetch('./decline-sfx.wav')
+    const customSfxFetchPromise = fetch('./soft-pop-sfx.wav')
       .then((res) => (res.ok ? res.arrayBuffer() : null))
       .then((buf) => {
         customSfxRaw = buf;
@@ -412,7 +412,7 @@
         const src = audioCtx.createBufferSource();
         const gain = audioCtx.createGain();
         src.buffer = buf;
-        src.playbackRate.value = 1.0 + Math.min(0.08, Math.abs(speed) * 0.22);
+        src.playbackRate.value = 0.98 + Math.min(0.05, Math.abs(speed) * 0.14);
         gain.gain.value = 0.85;
         src.connect(gain).connect(audioCtx.destination);
         src.start(0);
@@ -1051,7 +1051,7 @@
     document.getElementById('btnSound').onclick = (e) => {
       state.audioOn = !state.audioOn;
       e.currentTarget.classList.toggle('active', state.audioOn);
-      e.currentTarget.textContent = state.audioOn ? '🔊 Dial Audio: Decline #4' : '🔇 Dial Audio: OFF';
+      e.currentTarget.textContent = state.audioOn ? '🔊 Dial Audio: Soft Pop' : '🔇 Dial Audio: OFF';
     };
 
     // Resize handling
