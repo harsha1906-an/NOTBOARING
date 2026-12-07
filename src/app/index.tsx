@@ -9,8 +9,10 @@ import {
   type SkRuntimeEffect,
   TileMode,
 } from '@shopify/react-native-skia';
+import { File } from 'expo-file-system';
+import { Image as ExpoImage } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
-import { Camera as CameraIcon, RefreshCw, Sparkles, Zap, ZapOff } from 'lucide-react-native';
+import { Camera as CameraIcon, Layers, RefreshCw, Sparkles, X, Zap, ZapOff } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -53,10 +55,15 @@ import {
 } from '@/components/ViewfinderOverlays';
 import { useCameraStore } from '@/context/CameraStoreContext';
 import { haptics } from '@/services/haptics';
-import { captureAndProcessPhoto } from '@/services/photoPipeline';
+import {
+  captureAndProcessPhoto,
+  captureFirstExposure,
+  type FirstExposureResult,
+} from '@/services/photoPipeline';
 import { soundEngine } from '@/services/soundEngine';
 import type {
   CapturedPhotoRecord,
+  DoubleExposureBlend,
   ManualControlsState,
 } from '@/types/camera';
 import {
@@ -213,6 +220,7 @@ export default function CameraScreen() {
   const [lutDrawerOpen, setLutDrawerOpen] = useState(false);
   const [sessionTick, setSessionTick] = useState(0);
   const [shutterBlinkKey, setShutterBlinkKey] = useState(0);
+  const [firstExposure, setFirstExposure] = useState<FirstExposureResult | null>(null);
 
   const [manual, setManual] = useState<ManualControlsState>({
     isManual: false,
@@ -812,6 +820,66 @@ export default function CameraScreen() {
     );
   }, [settings.bloomAmount, showToast, updateSettings]);
 
+  const discardFirstExposure = useCallback(
+    (silent = false) => {
+      setFirstExposure((prev) => {
+        if (prev?.fileUri) {
+          try {
+            const f = new File(prev.fileUri);
+            if (f.exists) f.delete();
+          } catch {
+            // ignore temp file delete error
+          }
+        }
+        return null;
+      });
+      if (!silent) {
+        haptics.buttonPressRelease();
+        soundEngine.playSwitch();
+        showToast('EXPOSURE 1 CLEARED • SHOOT 1/2');
+      }
+    },
+    [showToast],
+  );
+
+  const toggleDoubleExposure = useCallback(() => {
+    const next = !settings.doubleExposureEnabled;
+    haptics.buttonPressRelease();
+    soundEngine.playSwitch();
+    if (!next) {
+      discardFirstExposure(true);
+    }
+    updateSettings({ doubleExposureEnabled: next });
+    showToast(next ? '2X DOUBLE EXPOSURE • SHOOT 1/2' : '2X DOUBLE EXPOSURE OFF');
+  }, [discardFirstExposure, settings.doubleExposureEnabled, showToast, updateSettings]);
+
+  const cycleDoubleBlend = useCallback(() => {
+    const order: DoubleExposureBlend[] = ['screen', 'add', 'average', 'lighten'];
+    const labels: Record<DoubleExposureBlend, string> = {
+      screen: 'SCREEN',
+      add: 'ADD GLOW',
+      average: '50/50 MIX',
+      lighten: 'LIGHTEN',
+    };
+    const cur = settings.doubleExposureBlend ?? 'screen';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    haptics.lightImpact();
+    soundEngine.playSwitch();
+    updateSettings({ doubleExposureBlend: next });
+    showToast(`2X BLEND: ${labels[next]}`);
+  }, [settings.doubleExposureBlend, showToast, updateSettings]);
+
+  const cycleDoubleBalance = useCallback(() => {
+    const steps = [0.35, 0.5, 0.65];
+    const cur = settings.doubleExposureBalance ?? 0.5;
+    const idx = steps.findIndex((v) => Math.abs(v - cur) < 0.06);
+    const next = steps[(idx + 1) % steps.length];
+    haptics.lightImpact();
+    soundEngine.playSwitch();
+    updateSettings({ doubleExposureBalance: next });
+    showToast(`GHOST MIX ${Math.round(next * 100)}%`);
+  }, [settings.doubleExposureBalance, showToast, updateSettings]);
+
   const pinchStartZoom = useSharedValue(1);
   const applyPinchZoom = useCallback(
     (scale: number) => {
@@ -865,6 +933,20 @@ export default function CameraScreen() {
     haptics.shutterActuate();
     soundEngine.playShutter();
     try {
+      if (settings.doubleExposureEnabled && !firstExposure) {
+        const exp1 = await captureFirstExposure({
+          photoOutput: attachedJpegOutput,
+          takeViewfinderSnapshot: () => skiaCameraRef.current?.takeSnapshot(),
+          settings,
+          flashMode,
+        });
+        setFirstExposure(exp1);
+        haptics.focusLock();
+        showToast('SHOT 1/2 LOCKED • ALIGN SHOT 2');
+        return;
+      }
+
+      const activeFirstUri = settings.doubleExposureEnabled ? firstExposure?.fileUri : undefined;
       const record = await captureAndProcessPhoto({
         photoOutput: attachedJpegOutput,
         rawPhotoOutput: attachedDngOutput,
@@ -877,11 +959,21 @@ export default function CameraScreen() {
         lensLabel: `${zoomStops[currentZoomIndex]?.label ?? zoom.toFixed(1).replace(/\.0$/, '')}×`,
         cameraPosition,
         supportsRaw: attachedDngOutput != null,
+        doubleExposureFirstUri: activeFirstUri,
       });
+      if (activeFirstUri) {
+        setFirstExposure(null);
+      }
       await addCapturedPhoto(record);
       haptics.shutterSaved();
       soundEngine.playFilmAdvance();
-      showToast(record.rawDngUri ? 'SAVED RAW + LUT' : `SAVED ${activeLut.name.toUpperCase()}`);
+      showToast(
+        activeFirstUri
+          ? `2X SAVED (${(settings.doubleExposureBlend ?? 'screen').toUpperCase()})`
+          : record.rawDngUri
+            ? 'SAVED RAW + LUT'
+            : `SAVED ${activeLut.name.toUpperCase()}`,
+      );
       if (settings.polaroidReview) {
         setPolaroidItem(record);
       }
@@ -899,6 +991,7 @@ export default function CameraScreen() {
     attachedJpegOutput,
     cameraPosition,
     currentZoomIndex,
+    firstExposure,
     flashMode,
     isCapturing,
     manual,
@@ -1389,6 +1482,19 @@ export default function CameraScreen() {
                 </View>
               )}
 
+              {/* Live Ghost Overlay for Double Exposure Framing (Shot 2/2) */}
+              {settings.doubleExposureEnabled && firstExposure ? (
+                <ExpoImage
+                  source={{ uri: firstExposure.fileUri }}
+                  contentFit="cover"
+                  pointerEvents="none"
+                  style={[
+                    StyleSheet.absoluteFill,
+                    { opacity: Math.max(0.2, Math.min(0.8, settings.doubleExposureBalance ?? 0.5)) },
+                  ]}
+                />
+              ) : null}
+
               <CompositionGrid mode={settings.gridMode} />
               <FocusReticle point={focusPoint} accentColor={skin.wheelHorizontal} />
               <ShutterCurtainOverlay triggerKey={shutterBlinkKey} />
@@ -1468,6 +1574,31 @@ export default function CameraScreen() {
                         {(settings.bloomAmount ?? 0) > 0.01
                           ? `MIST ${Math.round((settings.bloomAmount ?? 0) * 100)}`
                           : 'MIST'}
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={toggleDoubleExposure}
+                      onLongPress={cycleDoubleBlend}
+                      style={[
+                        styles.hudActionBtn,
+                        settings.doubleExposureEnabled && {
+                          borderColor: skin.wheelHorizontal,
+                          backgroundColor: 'rgba(255, 200, 10, 0.22)',
+                        },
+                      ]}
+                    >
+                      <Layers
+                        size={12}
+                        color={settings.doubleExposureEnabled ? skin.wheelHorizontal : '#D4D4D8'}
+                      />
+                      <Text
+                        style={[
+                          styles.hudActionText,
+                          settings.doubleExposureEnabled && { color: skin.wheelHorizontal },
+                        ]}
+                      >
+                        {settings.doubleExposureEnabled ? (firstExposure ? '2X 2/2' : '2X 1/2') : '2X'}
                       </Text>
                     </Pressable>
 
@@ -1568,6 +1699,43 @@ export default function CameraScreen() {
                       );
                     })}
                   </ScrollView>
+                </View>
+              ) : null}
+
+              {/* Double Exposure Live Compose Bar */}
+              {settings.doubleExposureEnabled && !lutDrawerOpen ? (
+                <View style={styles.dblComposeBar}>
+                  {firstExposure ? (
+                    <ExpoImage
+                      source={{ uri: firstExposure.fileUri }}
+                      contentFit="cover"
+                      style={styles.dblThumb}
+                    />
+                  ) : null}
+                  <Text style={[styles.dblStatusText, { color: skin.wheelHorizontal }]}>
+                    {firstExposure ? 'ALIGN 2/2' : 'READY 1/2'}
+                  </Text>
+                  <Pressable onPress={cycleDoubleBlend} style={styles.dblChip}>
+                    <Text style={styles.dblChipText}>
+                      {settings.doubleExposureBlend === 'add'
+                        ? 'ADD'
+                        : settings.doubleExposureBlend === 'average'
+                          ? '50/50'
+                          : settings.doubleExposureBlend === 'lighten'
+                            ? 'LIGHT'
+                            : 'SCREEN'}
+                    </Text>
+                  </Pressable>
+                  <Pressable onPress={cycleDoubleBalance} style={styles.dblChip}>
+                    <Text style={styles.dblChipText}>
+                      {Math.round((settings.doubleExposureBalance ?? 0.5) * 100)}%
+                    </Text>
+                  </Pressable>
+                  {firstExposure ? (
+                    <Pressable onPress={() => discardFirstExposure(false)} style={styles.dblResetBtn}>
+                      <X size={12} color="#FF6B6B" />
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : null}
 
@@ -1861,8 +2029,52 @@ const styles = StyleSheet.create({
   },
   hudQuickBtns: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: 5,
+  },
+  dblComposeBar: {
+    position: 'absolute',
+    top: 48,
+    left: 10,
+    flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    backgroundColor: 'rgba(10, 12, 16, 0.84)',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 200, 10, 0.45)',
+  },
+  dblThumb: {
+    width: 18,
+    height: 18,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.45)',
+  },
+  dblStatusText: {
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 0.6,
+  },
+  dblChip: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  dblChipText: {
+    color: '#FFFFFF',
+    fontSize: 9,
+    fontWeight: '800',
+  },
+  dblResetBtn: {
+    padding: 3,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 80, 80, 0.16)',
   },
   hudActionBtn: {
     flexDirection: 'row',

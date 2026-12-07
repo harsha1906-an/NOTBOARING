@@ -22,6 +22,8 @@ export type HapticProfile =
 
 export type HapticStrength = 'subtle' | 'balanced' | 'punchy' | 'max';
 
+export type DoubleExposureBlend = 'screen' | 'add' | 'average' | 'lighten';
+
 export interface CameraSkin {
   id: string;
   name: string;
@@ -105,6 +107,9 @@ export interface AppSettings {
   dialAudioProfile: DialAudioProfile;
   hapticProfile: HapticProfile;
   hapticStrength: HapticStrength;
+  doubleExposureEnabled: boolean;
+  doubleExposureBlend: DoubleExposureBlend;
+  doubleExposureBalance: number; // 0.2..0.8 ghost overlay & composite weight
   timerSeconds: TimerSeconds;
 }
 

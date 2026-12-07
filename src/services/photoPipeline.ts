@@ -1,4 +1,5 @@
 import {
+  BlendMode,
   FilterMode,
   ImageFormat,
   MipmapMode,
@@ -6,13 +7,14 @@ import {
   type SkImage,
   TileMode,
 } from '@shopify/react-native-skia';
-import { File } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
 import { Asset, requestPermissionsAsync } from 'expo-media-library';
 import { Platform } from 'react-native';
 import type { CameraPhotoOutput, FlashMode } from 'react-native-vision-camera';
 import type {
   AppSettings,
   CapturedPhotoRecord,
+  DoubleExposureBlend,
   LutPreset,
   ManualControlsState,
 } from '@/types/camera';
@@ -32,6 +34,13 @@ export interface CaptureParams {
   lensLabel: string;
   cameraPosition: 'back' | 'front';
   supportsRaw: boolean;
+  doubleExposureFirstUri?: string;
+}
+
+export interface FirstExposureResult {
+  fileUri: string;
+  width: number;
+  height: number;
 }
 
 const MAX_GRADED_LONG_EDGE = 3200;
@@ -135,6 +144,185 @@ function toFileUri(pathOrUri: string): string {
   return pathOrUri.startsWith('file://') ? pathOrUri : `file://${pathOrUri}`;
 }
 
+/**
+ * Composites two captured frames on an offscreen Skia surface using classic darkroom blend modes
+ * (Screen, Linear Add, Average ghost, or Lighten), center-cropping Frame 1 cleanly to match Frame 2.
+ */
+function blendDoubleExposureImages(
+  firstImage: SkImage,
+  secondImage: SkImage,
+  blend: DoubleExposureBlend,
+  balance: number,
+): SkImage | null {
+  const src2W = secondImage.width();
+  const src2H = secondImage.height();
+  const longEdge = Math.max(src2W, src2H);
+  const scale = longEdge > MAX_GRADED_LONG_EDGE ? MAX_GRADED_LONG_EDGE / longEdge : 1;
+  let outW = Math.max(2, Math.round(src2W * scale));
+  let outH = Math.max(2, Math.round(src2H * scale));
+
+  let surface = Skia.Surface.MakeOffscreen(outW, outH);
+  if (!surface) {
+    const safeScale = Math.min(1, 2048 / Math.max(1, longEdge));
+    outW = Math.max(2, Math.round(src2W * safeScale));
+    outH = Math.max(2, Math.round(src2H * safeScale));
+    surface = Skia.Surface.MakeOffscreen(outW, outH);
+  }
+  if (!surface) return null;
+
+  const canvas = surface.getCanvas();
+  const basePaint = Skia.Paint();
+  const mixPaint = Skia.Paint();
+  const safeBalance = Math.max(0.2, Math.min(0.8, balance));
+
+  try {
+    canvas.clear(Skia.Color('#000000'));
+
+    if (blend === 'add') {
+      basePaint.setAlphaf(0.74);
+    } else {
+      basePaint.setAlphaf(1.0);
+    }
+    canvas.drawImageRect(
+      secondImage,
+      { x: 0, y: 0, width: src2W, height: src2H },
+      { x: 0, y: 0, width: outW, height: outH },
+      basePaint,
+    );
+
+    const w1 = firstImage.width();
+    const h1 = firstImage.height();
+    const srcAspect = w1 / Math.max(1, h1);
+    const dstAspect = outW / Math.max(1, outH);
+    let sx = 0;
+    let sy = 0;
+    let sw = w1;
+    let sh = h1;
+    if (srcAspect > dstAspect) {
+      sw = Math.max(1, Math.round(h1 * dstAspect));
+      sx = Math.max(0, Math.round((w1 - sw) * 0.5));
+    } else if (srcAspect < dstAspect) {
+      sh = Math.max(1, Math.round(w1 / dstAspect));
+      sy = Math.max(0, Math.round((h1 - sh) * 0.5));
+    }
+
+    switch (blend) {
+      case 'add':
+        mixPaint.setBlendMode(BlendMode.Plus);
+        mixPaint.setAlphaf(Math.min(1, safeBalance * 1.48));
+        break;
+      case 'average':
+        mixPaint.setBlendMode(BlendMode.SrcOver);
+        mixPaint.setAlphaf(safeBalance);
+        break;
+      case 'lighten':
+        mixPaint.setBlendMode(BlendMode.Lighten);
+        mixPaint.setAlphaf(Math.min(1, safeBalance * 1.65));
+        break;
+      default:
+        mixPaint.setBlendMode(BlendMode.Screen);
+        mixPaint.setAlphaf(Math.min(1, safeBalance * 1.65));
+        break;
+    }
+
+    canvas.drawImageRect(
+      firstImage,
+      { x: sx, y: sy, width: sw, height: sh },
+      { x: 0, y: 0, width: outW, height: outH },
+      mixPaint,
+    );
+
+    return surface.makeImageSnapshot();
+  } finally {
+    basePaint.dispose();
+    mixPaint.dispose();
+    surface.dispose();
+  }
+}
+
+/**
+ * Captures Exposure 1/2 into a temporary cache JPEG (not added to gallery yet) so it can be shown
+ * as a live ghost overlay while composing Exposure 2/2.
+ */
+export async function captureFirstExposure(params: {
+  photoOutput: CameraPhotoOutput | null;
+  takeViewfinderSnapshot: () => SkImage | undefined;
+  settings: AppSettings;
+  flashMode: FlashMode;
+}): Promise<FirstExposureResult> {
+  const { photoOutput, takeViewfinderSnapshot, settings, flashMode } = params;
+  const cacheFile = new File(Paths.cache, `nb_dbl_exp1_${Date.now()}.jpg`);
+
+  if (photoOutput) {
+    const photo = await photoOutput.capturePhoto(
+      {
+        flashMode,
+        enableShutterSound: false,
+        enableVirtualDeviceFusion: settings.hdrLevel !== 'off',
+      },
+      {},
+    );
+    try {
+      const encodedData = await photo.getFileDataAsync();
+      const rawBytes = new Uint8Array(encodedData);
+      const skData = Skia.Data.fromBytes(rawBytes);
+      let decoded: SkImage | null = null;
+      let resized: SkImage | null = null;
+      try {
+        decoded = Skia.Image.MakeImageFromEncoded(skData);
+        if (decoded) {
+          const w = decoded.width();
+          const h = decoded.height();
+          const longEdge = Math.max(w, h);
+          if (longEdge > MAX_GRADED_LONG_EDGE) {
+            const s = MAX_GRADED_LONG_EDGE / longEdge;
+            const tw = Math.max(2, Math.round(w * s));
+            const th = Math.max(2, Math.round(h * s));
+            const surf = Skia.Surface.MakeOffscreen(tw, th);
+            if (surf) {
+              const paint = Skia.Paint();
+              try {
+                surf.getCanvas().drawImageRect(
+                  decoded,
+                  { x: 0, y: 0, width: w, height: h },
+                  { x: 0, y: 0, width: tw, height: th },
+                  paint,
+                );
+                resized = surf.makeImageSnapshot();
+                await cacheFile.write(resized.encodeToBytes(ImageFormat.JPEG, 94));
+                return { fileUri: cacheFile.uri, width: tw, height: th };
+              } finally {
+                paint.dispose();
+                surf.dispose();
+                resized?.dispose();
+              }
+            }
+          }
+          await cacheFile.write(rawBytes);
+          return { fileUri: cacheFile.uri, width: w, height: h };
+        }
+      } finally {
+        decoded?.dispose();
+        skData.dispose();
+      }
+    } finally {
+      photo.dispose();
+    }
+  }
+
+  const snap = takeViewfinderSnapshot();
+  if (!snap) {
+    throw new Error('Could not capture first double-exposure frame.');
+  }
+  try {
+    const bytes = snap.encodeToBytes(ImageFormat.JPEG, 92);
+    await cacheFile.write(bytes);
+    return { fileUri: cacheFile.uri, width: snap.width(), height: snap.height() };
+  } finally {
+    snap.dispose();
+  }
+}
+
 export async function captureAndProcessPhoto(params: CaptureParams): Promise<CapturedPhotoRecord> {
   const {
     photoOutput,
@@ -148,7 +336,37 @@ export async function captureAndProcessPhoto(params: CaptureParams): Promise<Cap
     lensLabel,
     cameraPosition,
     supportsRaw,
+    doubleExposureFirstUri,
   } = params;
+
+  const isDoubleExposure = Boolean(doubleExposureFirstUri);
+
+  const loadFirstExposureImage = async (): Promise<SkImage | null> => {
+    if (!doubleExposureFirstUri) return null;
+    try {
+      const f = new File(doubleExposureFirstUri);
+      if (!f.exists) return null;
+      const bytes = await f.bytes();
+      const data = Skia.Data.fromBytes(bytes);
+      try {
+        return Skia.Image.MakeImageFromEncoded(data);
+      } finally {
+        data.dispose();
+      }
+    } catch {
+      return null;
+    }
+  };
+
+  const cleanupFirstExposureFile = () => {
+    if (!doubleExposureFirstUri) return;
+    try {
+      const f = new File(doubleExposureFirstUri);
+      if (f.exists) f.delete();
+    } catch {
+      // ignore temp cleanup failure
+    }
+  };
 
   const timestamp = Date.now();
   const id = `photo_${timestamp}`;
@@ -209,11 +427,33 @@ export async function captureAndProcessPhoto(params: CaptureParams): Promise<Cap
       try {
         decoded = Skia.Image.MakeImageFromEncoded(skData);
         if (decoded) {
-          gradedBytes = renderGradedJpegBytes(decoded, lut, lutStripImage, settings, manual);
-          width = Math.min(decoded.width(), MAX_GRADED_LONG_EDGE);
-          height = Math.round(
-            (decoded.height() * width) / Math.max(1, decoded.width()),
-          );
+          let sourceToGrade: SkImage = decoded;
+          let blendedImg: SkImage | null = null;
+          let firstImg: SkImage | null = null;
+          try {
+            if (isDoubleExposure) {
+              firstImg = await loadFirstExposureImage();
+              if (firstImg) {
+                blendedImg = blendDoubleExposureImages(
+                  firstImg,
+                  decoded,
+                  settings.doubleExposureBlend ?? 'screen',
+                  settings.doubleExposureBalance ?? 0.5,
+                );
+                if (blendedImg) {
+                  sourceToGrade = blendedImg;
+                }
+              }
+            }
+            gradedBytes = renderGradedJpegBytes(sourceToGrade, lut, lutStripImage, settings, manual);
+            width = Math.min(sourceToGrade.width(), MAX_GRADED_LONG_EDGE);
+            height = Math.round(
+              (sourceToGrade.height() * width) / Math.max(1, sourceToGrade.width()),
+            );
+          } finally {
+            blendedImg?.dispose();
+            firstImg?.dispose();
+          }
         }
       } finally {
         decoded?.dispose();
@@ -228,12 +468,34 @@ export async function captureAndProcessPhoto(params: CaptureParams): Promise<Cap
   if (!gradedBytes) {
     const snap = takeViewfinderSnapshot();
     if (snap) {
-      width = width || snap.width();
-      height = height || snap.height();
-      gradedBytes = snap.encodeToBytes(ImageFormat.JPEG, 92);
-      snap.dispose();
+      let blendedImg: SkImage | null = null;
+      let firstImg: SkImage | null = null;
+      try {
+        let finalSnap: SkImage = snap;
+        if (isDoubleExposure) {
+          firstImg = await loadFirstExposureImage();
+          if (firstImg) {
+            blendedImg = blendDoubleExposureImages(
+              firstImg,
+              snap,
+              settings.doubleExposureBlend ?? 'screen',
+              settings.doubleExposureBalance ?? 0.5,
+            );
+            if (blendedImg) finalSnap = blendedImg;
+          }
+        }
+        width = width || finalSnap.width();
+        height = height || finalSnap.height();
+        gradedBytes = finalSnap.encodeToBytes(ImageFormat.JPEG, 92);
+      } finally {
+        blendedImg?.dispose();
+        firstImg?.dispose();
+        snap.dispose();
+      }
     }
   }
+
+  cleanupFirstExposureFile();
 
   if (!gradedBytes) {
     throw new Error('Failed to capture image buffer.');
@@ -294,7 +556,7 @@ export async function captureAndProcessPhoto(params: CaptureParams): Promise<Cap
     shutterSpeed: manual.isManual ? manual.shutterSpeed : undefined,
     aperture: manual.isManual ? manual.aperture : undefined,
     exposureBias: manual.exposureBias,
-    lensLabel,
+    lensLabel: isDoubleExposure ? `2X · ${lensLabel}` : lensLabel,
     cameraPosition,
   };
 }

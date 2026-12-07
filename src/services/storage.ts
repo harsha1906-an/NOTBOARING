@@ -34,6 +34,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   dialAudioProfile: 'soft_tap',
   hapticProfile: 'pillowy_soft',
   hapticStrength: 'balanced',
+  doubleExposureEnabled: false,
+  doubleExposureBlend: 'screen',
+  doubleExposureBalance: 0.5,
   timerSeconds: 0,
 };
 

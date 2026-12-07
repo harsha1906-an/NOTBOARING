@@ -410,6 +410,11 @@ export default function SettingsScreen() {
             {(
               [
                 {
+                  key: 'doubleExposureEnabled',
+                  title: 'Double Exposure Mode (2X)',
+                  desc: 'Shoot Frame 1/2 with live ghost overlay to composite Frame 2/2.',
+                },
+                {
                   key: 'polaroidReview',
                   title: 'Polaroid Print Review',
                   desc: 'Pause after capture to review your developing shot.',
