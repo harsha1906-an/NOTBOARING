@@ -30,8 +30,13 @@ jobs:
           const m = s.match(/metalShaderSource = """\r?\n([\s\S]*?)\r?\n  """/);
           if (!m) throw new Error('metalShaderSource not found');
           fs.writeFileSync('/tmp/nb_shader.metal', m[1].replace(/^  /gm, ''));
+          const de = fs.readFileSync('modules/nb-tactile/ios/DoubleExposureEngine.swift', 'utf8');
+          const md = de.match(/kDoubleExposureMetalSource = """\r?\n([\s\S]*?)\r?\n"""/);
+          if (!md) throw new Error('kDoubleExposureMetalSource not found');
+          fs.writeFileSync('/tmp/nb_de_shader.metal', md[1]);
           EOF
           xcrun -sdk iphoneos metal -c /tmp/nb_shader.metal -o /tmp/nb_shader.air
+          xcrun -sdk iphoneos metal -c /tmp/nb_de_shader.metal -o /tmp/nb_de_shader.air
 
       - name: Generate native iOS project (Expo Prebuild)
         run: npx expo prebuild --platform ios --clean

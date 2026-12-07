@@ -1,7 +1,7 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
-    "modules": ["NbTactileModule", "NbPreviewModule"]
+    "modules": ["NbTactileModule", "NbPreviewModule", "NbDoubleExposureModule"]
   },
   "android": {
     "modules": [

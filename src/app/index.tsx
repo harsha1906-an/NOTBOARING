@@ -41,6 +41,7 @@ import { StableSkiaCamera, type StableSkiaCameraRef } from '@/components/StableS
 import { createSynchronizable } from 'react-native-worklets';
 import { encodeUint8ToBase64, type NbLutPreviewNativeProps } from '@/services/nbPreview';
 import { DynamicLightingChassis } from '@/components/DynamicLightingChassis';
+import { DoubleExposureDarkroomModal } from '@/components/DoubleExposureDarkroomModal';
 import { HardwareErrorBoundary } from '@/components/HardwareErrorBoundary';
 import { PolaroidReviewModal } from '@/components/PolaroidReviewModal';
 import { TactileButton } from '@/components/TactileButton';
@@ -58,12 +59,16 @@ import { haptics } from '@/services/haptics';
 import {
   captureAndProcessPhoto,
   captureFirstExposure,
+  captureSingleOriginalExposure,
+  exportRefinedDoubleExposure,
+  type ExposureFrameResult,
   type FirstExposureResult,
 } from '@/services/photoPipeline';
 import { soundEngine } from '@/services/soundEngine';
 import type {
   CapturedPhotoRecord,
   DoubleExposureBlend,
+  DoubleExposureConfig,
   ManualControlsState,
 } from '@/types/camera';
 import {
@@ -221,6 +226,8 @@ export default function CameraScreen() {
   const [sessionTick, setSessionTick] = useState(0);
   const [shutterBlinkKey, setShutterBlinkKey] = useState(0);
   const [firstExposure, setFirstExposure] = useState<FirstExposureResult | null>(null);
+  const [secondExposure, setSecondExposure] = useState<ExposureFrameResult | null>(null);
+  const [savingDoubleExposure, setSavingDoubleExposure] = useState(false);
 
   const [manual, setManual] = useState<ManualControlsState>({
     isManual: false,
@@ -820,26 +827,49 @@ export default function CameraScreen() {
     );
   }, [settings.bloomAmount, showToast, updateSettings]);
 
+  const deleteTempUri = useCallback((uri?: string | null) => {
+    if (!uri) return;
+    try {
+      const f = new File(uri);
+      if (f.exists) f.delete();
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }, []);
+
+  const updateDoubleExposureConfig = useCallback(
+    (patch: Partial<DoubleExposureConfig>) => {
+      updateSettings({
+        doubleExposure: {
+          ...settings.doubleExposure,
+          ...patch,
+        },
+      });
+    },
+    [settings.doubleExposure, updateSettings],
+  );
+
   const discardFirstExposure = useCallback(
     (silent = false) => {
       setFirstExposure((prev) => {
-        if (prev?.fileUri) {
-          try {
-            const f = new File(prev.fileUri);
-            if (f.exists) f.delete();
-          } catch {
-            // ignore temp file delete error
-          }
+        if (prev?.fileUri && !settings.doubleExposureSaveOriginals) {
+          deleteTempUri(prev.fileUri);
+        }
+        return null;
+      });
+      setSecondExposure((prev) => {
+        if (prev?.fileUri && !settings.doubleExposureSaveOriginals) {
+          deleteTempUri(prev.fileUri);
         }
         return null;
       });
       if (!silent) {
         haptics.buttonPressRelease();
         soundEngine.playSwitch();
-        showToast('EXPOSURE 1 CLEARED • SHOOT 1/2');
+        showToast('EXPOSURES CLEARED • SHOOT 1/2');
       }
     },
-    [showToast],
+    [deleteTempUri, settings.doubleExposureSaveOriginals, showToast],
   );
 
   const toggleDoubleExposure = useCallback(() => {
@@ -854,31 +884,42 @@ export default function CameraScreen() {
   }, [discardFirstExposure, settings.doubleExposureEnabled, showToast, updateSettings]);
 
   const cycleDoubleBlend = useCallback(() => {
-    const order: DoubleExposureBlend[] = ['screen', 'add', 'average', 'lighten'];
+    const order: DoubleExposureBlend[] = [
+      'analog_film',
+      'additive',
+      'screen',
+      'lighten',
+      'multiply',
+      'soft_light',
+      'overlay',
+    ];
     const labels: Record<DoubleExposureBlend, string> = {
+      analog_film: 'ANALOG FILM',
+      additive: 'ADDITIVE EV',
       screen: 'SCREEN',
-      add: 'ADD GLOW',
-      average: '50/50 MIX',
       lighten: 'LIGHTEN',
+      multiply: 'MULTIPLY',
+      soft_light: 'SOFT LIGHT',
+      overlay: 'OVERLAY',
     };
-    const cur = settings.doubleExposureBlend ?? 'screen';
+    const cur = settings.doubleExposure.blendMode ?? 'analog_film';
     const next = order[(order.indexOf(cur) + 1) % order.length];
     haptics.lightImpact();
     soundEngine.playSwitch();
-    updateSettings({ doubleExposureBlend: next });
-    showToast(`2X BLEND: ${labels[next]}`);
-  }, [settings.doubleExposureBlend, showToast, updateSettings]);
+    updateDoubleExposureConfig({ blendMode: next });
+    showToast(`2X MODE: ${labels[next]}`);
+  }, [settings.doubleExposure.blendMode, showToast, updateDoubleExposureConfig]);
 
   const cycleDoubleBalance = useCallback(() => {
-    const steps = [0.35, 0.5, 0.65];
-    const cur = settings.doubleExposureBalance ?? 0.5;
-    const idx = steps.findIndex((v) => Math.abs(v - cur) < 0.06);
+    const steps = [0.35, 0.48, 0.65];
+    const cur = settings.doubleExposure.ghostOpacity ?? 0.48;
+    const idx = steps.findIndex((v) => Math.abs(v - cur) < 0.08);
     const next = steps[(idx + 1) % steps.length];
     haptics.lightImpact();
     soundEngine.playSwitch();
-    updateSettings({ doubleExposureBalance: next });
-    showToast(`GHOST MIX ${Math.round(next * 100)}%`);
-  }, [settings.doubleExposureBalance, showToast, updateSettings]);
+    updateDoubleExposureConfig({ ghostOpacity: next });
+    showToast(`GHOST GUIDE ${Math.round(next * 100)}%`);
+  }, [settings.doubleExposure.ghostOpacity, showToast, updateDoubleExposureConfig]);
 
   const pinchStartZoom = useSharedValue(1);
   const applyPinchZoom = useCallback(
@@ -933,20 +974,33 @@ export default function CameraScreen() {
     haptics.shutterActuate();
     soundEngine.playShutter();
     try {
-      if (settings.doubleExposureEnabled && !firstExposure) {
-        const exp1 = await captureFirstExposure({
+      if (settings.doubleExposureEnabled) {
+        if (!firstExposure) {
+          const exp1 = await captureFirstExposure({
+            photoOutput: attachedJpegOutput,
+            takeViewfinderSnapshot: () => skiaCameraRef.current?.takeSnapshot(),
+            settings,
+            flashMode,
+          });
+          setFirstExposure(exp1);
+          haptics.focusLock();
+          showToast('SHOT 1/2 SAVED • ALIGN SHOT 2');
+          return;
+        }
+        const exp2 = await captureSingleOriginalExposure({
           photoOutput: attachedJpegOutput,
           takeViewfinderSnapshot: () => skiaCameraRef.current?.takeSnapshot(),
           settings,
           flashMode,
+          slot: 2,
         });
-        setFirstExposure(exp1);
+        setSecondExposure(exp2);
         haptics.focusLock();
-        showToast('SHOT 1/2 LOCKED • ALIGN SHOT 2');
+        soundEngine.playFilmAdvance();
+        showToast('DARKROOM 2X READY');
         return;
       }
 
-      const activeFirstUri = settings.doubleExposureEnabled ? firstExposure?.fileUri : undefined;
       const record = await captureAndProcessPhoto({
         photoOutput: attachedJpegOutput,
         rawPhotoOutput: attachedDngOutput,
@@ -959,21 +1013,11 @@ export default function CameraScreen() {
         lensLabel: `${zoomStops[currentZoomIndex]?.label ?? zoom.toFixed(1).replace(/\.0$/, '')}×`,
         cameraPosition,
         supportsRaw: attachedDngOutput != null,
-        doubleExposureFirstUri: activeFirstUri,
       });
-      if (activeFirstUri) {
-        setFirstExposure(null);
-      }
       await addCapturedPhoto(record);
       haptics.shutterSaved();
       soundEngine.playFilmAdvance();
-      showToast(
-        activeFirstUri
-          ? `2X SAVED (${(settings.doubleExposureBlend ?? 'screen').toUpperCase()})`
-          : record.rawDngUri
-            ? 'SAVED RAW + LUT'
-            : `SAVED ${activeLut.name.toUpperCase()}`,
-      );
+      showToast(record.rawDngUri ? 'SAVED RAW + LUT' : `SAVED ${activeLut.name.toUpperCase()}`);
       if (settings.polaroidReview) {
         setPolaroidItem(record);
       }
@@ -995,6 +1039,52 @@ export default function CameraScreen() {
     flashMode,
     isCapturing,
     manual,
+    settings,
+    showToast,
+    zoom,
+    zoomStops,
+  ]);
+
+  const handleSaveDarkroomComposite = useCallback(async () => {
+    if (!firstExposure || !secondExposure || !activeLutStrip || savingDoubleExposure) return;
+    setSavingDoubleExposure(true);
+    try {
+      const record = await exportRefinedDoubleExposure({
+        firstUri: firstExposure.fileUri,
+        secondUri: secondExposure.fileUri,
+        config: settings.doubleExposure,
+        settings,
+        lut: activeLut,
+        lutStripImage: activeLutStrip,
+        manual,
+        lensLabel: `${zoomStops[currentZoomIndex]?.label ?? zoom.toFixed(1).replace(/\.0$/, '')}×`,
+        cameraPosition,
+      });
+      await addCapturedPhoto(record);
+      haptics.shutterSaved();
+      soundEngine.playFilmAdvance();
+      setFirstExposure(null);
+      setSecondExposure(null);
+      showToast(`SAVED 2X • ${settings.doubleExposure.blendMode.replace('_', ' ').toUpperCase()}`);
+      if (settings.polaroidReview) {
+        setPolaroidItem(record);
+      }
+    } catch (err) {
+      haptics.error();
+      Alert.alert('Double Exposure Error', err instanceof Error ? err.message : 'Unable to render 2X.');
+    } finally {
+      setSavingDoubleExposure(false);
+    }
+  }, [
+    activeLut,
+    activeLutStrip,
+    addCapturedPhoto,
+    cameraPosition,
+    currentZoomIndex,
+    firstExposure,
+    manual,
+    savingDoubleExposure,
+    secondExposure,
     settings,
     showToast,
     zoom,
@@ -1482,7 +1572,7 @@ export default function CameraScreen() {
                 </View>
               )}
 
-              {/* Live Ghost Overlay for Double Exposure Framing (Shot 2/2) */}
+              {/* Live Ghost Overlay for Double Exposure Framing (Composition Guide Only) */}
               {settings.doubleExposureEnabled && firstExposure ? (
                 <ExpoImage
                   source={{ uri: firstExposure.fileUri }}
@@ -1490,7 +1580,18 @@ export default function CameraScreen() {
                   pointerEvents="none"
                   style={[
                     StyleSheet.absoluteFill,
-                    { opacity: Math.max(0.2, Math.min(0.8, settings.doubleExposureBalance ?? 0.5)) },
+                    {
+                      opacity: Math.max(
+                        0.15,
+                        Math.min(0.85, settings.doubleExposure.ghostOpacity ?? 0.48),
+                      ),
+                      transform: [
+                        { translateX: (settings.doubleExposure.offsetX ?? 0) * 320 },
+                        { translateY: (settings.doubleExposure.offsetY ?? 0) * 380 },
+                        { scale: settings.doubleExposure.scale ?? 1 },
+                        { rotate: `${settings.doubleExposure.rotationDeg ?? 0}deg` },
+                      ],
+                    },
                   ]}
                 />
               ) : null}
@@ -1717,18 +1818,18 @@ export default function CameraScreen() {
                   </Text>
                   <Pressable onPress={cycleDoubleBlend} style={styles.dblChip}>
                     <Text style={styles.dblChipText}>
-                      {settings.doubleExposureBlend === 'add'
-                        ? 'ADD'
-                        : settings.doubleExposureBlend === 'average'
-                          ? '50/50'
-                          : settings.doubleExposureBlend === 'lighten'
-                            ? 'LIGHT'
-                            : 'SCREEN'}
+                      {settings.doubleExposure.blendMode === 'analog_film'
+                        ? 'ANALOG'
+                        : settings.doubleExposure.blendMode === 'additive'
+                          ? 'ADD'
+                          : settings.doubleExposure.blendMode === 'soft_light'
+                            ? 'SOFT'
+                            : settings.doubleExposure.blendMode.toUpperCase()}
                     </Text>
                   </Pressable>
                   <Pressable onPress={cycleDoubleBalance} style={styles.dblChip}>
                     <Text style={styles.dblChipText}>
-                      {Math.round((settings.doubleExposureBalance ?? 0.5) * 100)}%
+                      {Math.round((settings.doubleExposure.ghostOpacity ?? 0.48) * 100)}%
                     </Text>
                   </Pressable>
                   {firstExposure ? (
@@ -1908,6 +2009,36 @@ export default function CameraScreen() {
             />
           </HardwareErrorBoundary>
         </View>
+
+        <DoubleExposureDarkroomModal
+          visible={Boolean(firstExposure && secondExposure)}
+          skin={skin}
+          firstUri={firstExposure?.fileUri ?? null}
+          secondUri={secondExposure?.fileUri ?? null}
+          config={settings.doubleExposure}
+          saving={savingDoubleExposure}
+          onChangeConfig={updateDoubleExposureConfig}
+          onRetakeFirst={() => {
+            if (firstExposure && !settings.doubleExposureSaveOriginals) {
+              deleteTempUri(firstExposure.fileUri);
+            }
+            if (secondExposure && !settings.doubleExposureSaveOriginals) {
+              deleteTempUri(secondExposure.fileUri);
+            }
+            setFirstExposure(null);
+            setSecondExposure(null);
+            showToast('RETAKE FRAME 1/2');
+          }}
+          onRetakeSecond={() => {
+            if (secondExposure && !settings.doubleExposureSaveOriginals) {
+              deleteTempUri(secondExposure.fileUri);
+            }
+            setSecondExposure(null);
+            showToast('RETAKE FRAME 2/2 • ALIGN OVER GHOST');
+          }}
+          onResetBoth={() => discardFirstExposure(false)}
+          onSaveFullRes={handleSaveDarkroomComposite}
+        />
 
         <PolaroidReviewModal
           record={polaroidItem}

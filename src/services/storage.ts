@@ -8,6 +8,7 @@ import type {
   LutPreset,
 } from '@/types/camera';
 import { parseCubeLutText } from '@/utils/cubeParser';
+import { DEFAULT_DOUBLE_EXPOSURE_CONFIG } from '@/utils/doubleExposureMath';
 
 const KEYS = {
   SETTINGS: 'nbcam_settings_v1',
@@ -15,6 +16,8 @@ const KEYS = {
   GALLERY: 'nbcam_gallery_v1',
   ACHIEVEMENTS: 'nbcam_achievements_v1',
 };
+
+export { DEFAULT_DOUBLE_EXPOSURE_CONFIG };
 
 export const DEFAULT_SETTINGS: AppSettings = {
   skinId: 'classic-coral',
@@ -35,8 +38,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hapticProfile: 'pillowy_soft',
   hapticStrength: 'balanced',
   doubleExposureEnabled: false,
-  doubleExposureBlend: 'screen',
-  doubleExposureBalance: 0.5,
+  doubleExposureSaveOriginals: true,
+  doubleExposure: DEFAULT_DOUBLE_EXPOSURE_CONFIG,
   timerSeconds: 0,
 };
 
@@ -69,7 +72,15 @@ export async function loadSettings(): Promise<AppSettings> {
   try {
     const raw = await AsyncStorage.getItem(KEYS.SETTINGS);
     if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      doubleExposure: {
+        ...DEFAULT_DOUBLE_EXPOSURE_CONFIG,
+        ...(parsed.doubleExposure ?? {}),
+      },
+    };
   } catch {
     return DEFAULT_SETTINGS;
   }

@@ -412,7 +412,12 @@ export default function SettingsScreen() {
                 {
                   key: 'doubleExposureEnabled',
                   title: 'Double Exposure Mode (2X)',
-                  desc: 'Shoot Frame 1/2 with live ghost overlay to composite Frame 2/2.',
+                  desc: 'Shoot Frame 1/2 with live ghost guide & analog linear-light compositor.',
+                },
+                {
+                  key: 'doubleExposureSaveOriginals',
+                  title: 'Preserve 2X Original Frames',
+                  desc: 'Save untouched original Frame 1 & Frame 2 photos to your library.',
                 },
                 {
                   key: 'polaroidReview',

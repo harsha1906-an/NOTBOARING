@@ -22,7 +22,49 @@ export type HapticProfile =
 
 export type HapticStrength = 'subtle' | 'balanced' | 'punchy' | 'max';
 
-export type DoubleExposureBlend = 'screen' | 'add' | 'average' | 'lighten';
+export type DoubleExposureBlend =
+  | 'analog_film'
+  | 'additive'
+  | 'screen'
+  | 'lighten'
+  | 'multiply'
+  | 'soft_light'
+  | 'overlay';
+
+export type FilmResponseProfile =
+  | 'neutral_analog'
+  | 'portra_warm'
+  | 'cinestill_cool'
+  | 'ilford_bw';
+
+export type TonalMaskMode =
+  | 'none'
+  | 'luminance'
+  | 'highlight_weighted'
+  | 'shadow_weighted';
+
+export interface DoubleExposureConfig {
+  blendMode: DoubleExposureBlend;
+  exposure1EV: number; // -3.0 .. +3.0 stops
+  exposure2EV: number; // -3.0 .. +3.0 stops
+  ghostOpacity: number; // 0.15 .. 0.85 viewfinder composition guide only
+  filmProfile: FilmResponseProfile;
+  highlightCompression: number; // 0 .. 1 film shoulder strength
+  shadowDensity: number; // 0 .. 1 film toe density
+  midtoneContrast: number; // -0.5 .. +0.8 S-curve contrast
+  blackPoint: number; // 0 .. 0.15 linear lift/clamp
+  whitePoint: number; // 0.8 .. 1.2 linear white ceiling
+  masterExposureEV: number; // -1.5 .. +1.5 stops overall
+  tonalMaskMode: TonalMaskMode;
+  tonalMaskStrength: number; // 0 .. 1
+  grainAmount: number; // 0 .. 1
+  grainSize: number; // 0.5 .. 2.5
+  halationAmount: number; // 0 .. 1
+  offsetX: number; // -0.5 .. +0.5 normalized width
+  offsetY: number; // -0.5 .. +0.5 normalized height
+  scale: number; // 0.5 .. 2.5
+  rotationDeg: number; // -180 .. +180
+}
 
 export interface CameraSkin {
   id: string;
@@ -108,8 +150,8 @@ export interface AppSettings {
   hapticProfile: HapticProfile;
   hapticStrength: HapticStrength;
   doubleExposureEnabled: boolean;
-  doubleExposureBlend: DoubleExposureBlend;
-  doubleExposureBalance: number; // 0.2..0.8 ghost overlay & composite weight
+  doubleExposureSaveOriginals: boolean;
+  doubleExposure: DoubleExposureConfig;
   timerSeconds: TimerSeconds;
 }
 

@@ -22,7 +22,7 @@ Pod::Spec.new do |s|
   s.dependency 'React-Core'
   s.dependency 'React-jsi'
   s.dependency 'ReactCommon/turbomodule/core'
-  s.frameworks = 'AVFoundation', 'UIKit', 'Metal', 'CoreVideo', 'CoreImage', 'QuartzCore'
+  s.frameworks = 'AVFoundation', 'UIKit', 'Metal', 'CoreVideo', 'CoreImage', 'QuartzCore', 'CoreHaptics', 'Vision', 'ImageIO'
 
   s.source_files = "**/*.{h,m,mm,swift,cpp}"
   s.public_header_files = 'NbFrameBridge.h'
