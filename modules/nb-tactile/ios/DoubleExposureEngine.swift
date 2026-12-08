@@ -252,8 +252,15 @@ private struct DEKernelParams {
 // MARK: - Modular Processing Components
 
 internal final class ImageInputProcessor {
+  private func parseFileUrl(_ uri: String) -> URL {
+    if uri.hasPrefix("file://") {
+      return URL(string: uri) ?? URL(fileURLWithPath: String(uri.dropFirst(7)))
+    }
+    return URL(fileURLWithPath: uri)
+  }
+
   func loadOrientedImage(uri: String) throws -> CIImage {
-    let url = uri.hasPrefix("file://") ? URL(string: uri)! : URL(fileURLWithPath: uri)
+    let url = parseFileUrl(uri)
     guard let img = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
       throw NSError(domain: "DoubleExposure", code: 101, userInfo: [NSLocalizedDescriptionKey: "Failed to load input image at \(uri)"])
     }
@@ -266,7 +273,8 @@ internal final class ImageInputProcessor {
     let longEdge = max(w, h)
     guard longEdge > maxLongEdge, maxLongEdge > 1 else { return image }
     let scale = maxLongEdge / longEdge
-    return image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    return scaled.transformed(by: CGAffineTransform(translationX: -scaled.extent.origin.x, y: -scaled.extent.origin.y))
   }
 }
 
@@ -331,26 +339,40 @@ internal final class HalationProcessor {
     colorSpace: CGColorSpace,
     shortEdge: CGFloat,
     commandBuffer: MTLCommandBuffer
-  ) {
+  ) throws {
     guard let srcCI = CIImage(mtlTexture: highlightTex, options: [.colorSpace: colorSpace]) else {
       return
     }
     let radius = max(10.0, shortEdge * 0.016)
     let clamped = srcCI.clampedToExtent()
     let blurred = clamped.applyingGaussianBlur(sigma: radius).cropped(to: srcCI.extent)
-    ciContext.render(blurred, to: outBlurTex, commandBuffer: commandBuffer, bounds: srcCI.extent, colorSpace: colorSpace)
+    let dest = CIRenderDestination(mtlTexture: outBlurTex, commandBuffer: commandBuffer)
+    dest.isFlipped = false
+    dest.colorSpace = colorSpace
+    dest.alphaMode = .premultiplied
+    _ = try ciContext.startTask(toRender: blurred, from: srcCI.extent, to: dest, at: .zero)
   }
 }
 
 internal final class OutputColorConverter {
   func wrapLinearTexture(_ tex: MTLTexture, colorSpace: CGColorSpace) -> CIImage? {
-    CIImage(mtlTexture: tex, options: [.colorSpace: colorSpace])
+    guard let raw = CIImage(mtlTexture: tex, options: [.colorSpace: colorSpace]) else {
+      return nil
+    }
+    // Input textures were rendered with CIRenderDestination.isFlipped = true (row 0 = top).
+    // CIImage(mtlTexture:) treats row 0 as Core Image y=0 (bottom), so flip vertically back upright.
+    return raw.oriented(.downMirrored)
   }
 }
 
 internal final class ImageExporter {
   func exportJpeg(image: CIImage, ciContext: CIContext, outputColorSpace: CGColorSpace, toUri: String) throws {
-    let url = toUri.hasPrefix("file://") ? URL(string: toUri)! : URL(fileURLWithPath: toUri)
+    let url: URL
+    if toUri.hasPrefix("file://") {
+      url = URL(string: toUri) ?? URL(fileURLWithPath: String(toUri.dropFirst(7)))
+    } else {
+      url = URL(fileURLWithPath: toUri)
+    }
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try ciContext.writeJPEGRepresentation(
       of: image,
@@ -482,24 +504,41 @@ public final class DoubleExposureEngine {
     let s1W = max(2, Int(img1.extent.width.rounded()))
     let s1H = max(2, Int(img1.extent.height.rounded()))
 
-    guard let src1Tex = colorConverter.makeHalfFloatTexture(device: dev, width: s1W, height: s1H, usage: [.shaderRead, .renderTarget]),
-          let src2Tex = colorConverter.makeHalfFloatTexture(device: dev, width: outW, height: outH, usage: [.shaderRead, .renderTarget]),
-          let accumTex = colorConverter.makeHalfFloatTexture(device: dev, width: outW, height: outH, usage: [.shaderRead, .shaderWrite]),
-          let hiTex = colorConverter.makeHalfFloatTexture(device: dev, width: outW, height: outH, usage: [.shaderRead, .shaderWrite]),
-          let blurTex = colorConverter.makeHalfFloatTexture(device: dev, width: outW, height: outH, usage: [.shaderRead, .renderTarget]),
-          let outTex = colorConverter.makeHalfFloatTexture(device: dev, width: outW, height: outH, usage: [.shaderRead, .shaderWrite]) else {
+    let rect1 = CGRect(x: 0, y: 0, width: s1W, height: s1H)
+    let rect2 = CGRect(x: 0, y: 0, width: outW, height: outH)
+    img1 = img1.clampedToExtent().cropped(to: rect1)
+    img2 = img2.clampedToExtent().cropped(to: rect2)
+
+    let texUsage: MTLTextureUsage = [.shaderRead, .shaderWrite, .renderTarget]
+    guard let src1Tex = colorConverter.makeHalfFloatTexture(device: dev, width: s1W, height: s1H, usage: texUsage),
+          let src2Tex = colorConverter.makeHalfFloatTexture(device: dev, width: outW, height: outH, usage: texUsage),
+          let accumTex = colorConverter.makeHalfFloatTexture(device: dev, width: outW, height: outH, usage: texUsage),
+          let hiTex = colorConverter.makeHalfFloatTexture(device: dev, width: outW, height: outH, usage: texUsage),
+          let blurTex = colorConverter.makeHalfFloatTexture(device: dev, width: outW, height: outH, usage: texUsage),
+          let outTex = colorConverter.makeHalfFloatTexture(device: dev, width: outW, height: outH, usage: texUsage) else {
       throw NSError(domain: "DoubleExposure", code: 103, userInfo: [NSLocalizedDescriptionKey: "Could not allocate linear RGBA16F Metal textures"])
     }
 
     try checkCancelled()
 
-    guard let cmdBuf1 = queue.makeCommandBuffer() else {
-      throw NSError(domain: "DoubleExposure", code: 104, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate Metal command buffer"])
+    guard let cmdBufPrep = queue.makeCommandBuffer() else {
+      throw NSError(domain: "DoubleExposure", code: 104, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate Metal prep command buffer"])
     }
 
-    // Render oriented inputs directly into 16-bit extended-linear RGBAh textures
-    ciContext.render(img1, to: src1Tex, commandBuffer: cmdBuf1, bounds: CGRect(x: 0, y: 0, width: s1W, height: s1H), colorSpace: colorConverter.linearColorSpace)
-    ciContext.render(img2, to: src2Tex, commandBuffer: cmdBuf1, bounds: CGRect(x: 0, y: 0, width: outW, height: outH), colorSpace: colorConverter.linearColorSpace)
+    // Pass 1: Render oriented inputs via CIRenderDestination with isFlipped = true so Metal row 0 = image top
+    // and textures carry .shaderWrite as required by Core Image Metal compute pipelines.
+    let dest1 = CIRenderDestination(mtlTexture: src1Tex, commandBuffer: cmdBufPrep)
+    dest1.isFlipped = true
+    dest1.colorSpace = colorConverter.linearColorSpace
+    dest1.alphaMode = .premultiplied
+    _ = try ciContext.startTask(toRender: img1, from: rect1, to: dest1, at: .zero)
+
+    let dest2 = CIRenderDestination(mtlTexture: src2Tex, commandBuffer: cmdBufPrep)
+    dest2.isFlipped = true
+    dest2.colorSpace = colorConverter.linearColorSpace
+    dest2.alphaMode = .premultiplied
+    _ = try ciContext.startTask(toRender: img2, from: rect2, to: dest2, at: .zero)
+    cmdBufPrep.commit()
 
     var kParams = DEKernelParams(
       outWidth: Float(outW),
@@ -533,40 +572,57 @@ public final class DoubleExposureEngine {
     let tgSize = MTLSize(width: tw, height: th, depth: 1)
     let gridSize = MTLSize(width: outW, height: outH, depth: 1)
 
-    if let enc1 = cmdBuf1.makeComputeCommandEncoder() {
-      enc1.setComputePipelineState(accPipe)
-      enc1.setTexture(src1Tex, index: 0)
-      enc1.setTexture(src2Tex, index: 1)
-      enc1.setTexture(accumTex, index: 2)
-      enc1.setTexture(hiTex, index: 3)
-      enc1.setBytes(&kParams, length: MemoryLayout<DEKernelParams>.stride, index: 0)
-      enc1.dispatchThreads(gridSize, threadsPerThreadgroup: tgSize)
-      enc1.endEncoding()
+    // Pass 2: Accumulate linear exposures & extract highlights
+    guard let cmdBufAcc = queue.makeCommandBuffer(),
+          let enc1 = cmdBufAcc.makeComputeCommandEncoder() else {
+      throw NSError(domain: "DoubleExposure", code: 104, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate Metal accumulate command buffer"])
     }
+    enc1.setComputePipelineState(accPipe)
+    enc1.setTexture(src1Tex, index: 0)
+    enc1.setTexture(src2Tex, index: 1)
+    enc1.setTexture(accumTex, index: 2)
+    enc1.setTexture(hiTex, index: 3)
+    enc1.setBytes(&kParams, length: MemoryLayout<DEKernelParams>.stride, index: 0)
+    enc1.dispatchThreads(gridSize, threadsPerThreadgroup: tgSize)
+    enc1.endEncoding()
+    cmdBufAcc.commit()
 
+    // Pass 3: Optional highlight halation scatter via Core Image Gaussian blur
+    var cmdBufBlur: MTLCommandBuffer?
     if params.halationAmount > 0.005 {
-      halationProcessor.blurHighlights(
+      guard let cbBlur = queue.makeCommandBuffer() else {
+        throw NSError(domain: "DoubleExposure", code: 104, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate Metal blur command buffer"])
+      }
+      try halationProcessor.blurHighlights(
         highlightTex: hiTex,
         outBlurTex: blurTex,
         ciContext: ciContext,
         colorSpace: colorConverter.linearColorSpace,
         shortEdge: CGFloat(min(outW, outH)),
-        commandBuffer: cmdBuf1
+        commandBuffer: cbBlur
       )
+      cbBlur.commit()
+      cmdBufBlur = cbBlur
     }
 
-    if let enc2 = cmdBuf1.makeComputeCommandEncoder() {
-      enc2.setComputePipelineState(finPipe)
-      enc2.setTexture(accumTex, index: 0)
-      enc2.setTexture(params.halationAmount > 0.005 ? blurTex : hiTex, index: 1)
-      enc2.setTexture(outTex, index: 2)
-      enc2.setBytes(&kParams, length: MemoryLayout<DEKernelParams>.stride, index: 0)
-      enc2.dispatchThreads(gridSize, threadsPerThreadgroup: tgSize)
-      enc2.endEncoding()
+    // Pass 4: Film response shoulder/toe, halation composite, profile & grain
+    guard let cmdBufFin = queue.makeCommandBuffer(),
+          let enc2 = cmdBufFin.makeComputeCommandEncoder() else {
+      throw NSError(domain: "DoubleExposure", code: 104, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate Metal finish command buffer"])
     }
+    enc2.setComputePipelineState(finPipe)
+    enc2.setTexture(accumTex, index: 0)
+    enc2.setTexture(params.halationAmount > 0.005 ? blurTex : hiTex, index: 1)
+    enc2.setTexture(outTex, index: 2)
+    enc2.setBytes(&kParams, length: MemoryLayout<DEKernelParams>.stride, index: 0)
+    enc2.dispatchThreads(gridSize, threadsPerThreadgroup: tgSize)
+    enc2.endEncoding()
+    cmdBufFin.commit()
+    cmdBufFin.waitUntilCompleted()
 
-    cmdBuf1.commit()
-    cmdBuf1.waitUntilCompleted()
+    if let err = cmdBufPrep.error ?? cmdBufAcc.error ?? cmdBufBlur?.error ?? cmdBufFin.error {
+      throw err
+    }
     try checkCancelled()
 
     guard let linearOutCI = outputConverter.wrapLinearTexture(outTex, colorSpace: colorConverter.linearColorSpace) else {

@@ -132,6 +132,7 @@ export function DoubleExposureDarkroomModal({
   onSaveFullRes,
 }: DoubleExposureDarkroomModalProps) {
   const [previewState, setPreviewState] = useState<{ pairKey: string; uri: string } | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [renderingPreview, setRenderingPreview] = useState(false);
   const [aligning, setAligning] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -144,6 +145,7 @@ export function DoubleExposureDarkroomModal({
     }
     const seq = ++renderSeqRef.current;
     const timer = setTimeout(() => {
+      setPreviewError(null);
       setRenderingPreview(true);
       renderDoubleExposurePreview(firstUri, secondUri, config, 840)
         .then((res) => {
@@ -151,7 +153,11 @@ export function DoubleExposureDarkroomModal({
             setPreviewState({ pairKey, uri: res.uri });
           }
         })
-        .catch(() => {})
+        .catch((err) => {
+          if (renderSeqRef.current === seq) {
+            setPreviewError(err instanceof Error ? err.message : 'Preview render failed');
+          }
+        })
         .finally(() => {
           if (renderSeqRef.current === seq) {
             setRenderingPreview(false);
@@ -228,6 +234,10 @@ export function DoubleExposureDarkroomModal({
               <Text style={styles.loadingText}>
                 {saving ? 'EXPORTING LINEAR 16-BIT…' : 'DEVELOPING…'}
               </Text>
+            </View>
+          ) : previewError ? (
+            <View style={styles.loadingBadge}>
+              <Text style={[styles.loadingText, { color: '#FF6B6B' }]}>{previewError}</Text>
             </View>
           ) : null}
         </View>
