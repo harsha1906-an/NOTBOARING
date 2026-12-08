@@ -91,6 +91,7 @@ public final class NbLutPreviewView: ExpoView {
 
   private var activeObserver: NSObjectProtocol?
   private var resignObserver: NSObjectProtocol?
+  private var backgroundObserver: NSObjectProtocol?
 
   public required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -117,6 +118,9 @@ public final class NbLutPreviewView: ExpoView {
     }
     if let resignObserver {
       NotificationCenter.default.removeObserver(resignObserver)
+    }
+    if let backgroundObserver {
+      NotificationCenter.default.removeObserver(backgroundObserver)
     }
     wakeSource?.cancel()
     wakeSource = nil
@@ -209,6 +213,25 @@ public final class NbLutPreviewView: ExpoView {
       self.isAppActive = false
       os_unfair_lock_unlock(&self.stateLock)
       self.renderQueue.async {
+        self.cachedPixelBuffer = nil
+        if let cache = self.textureCache {
+          CVMetalTextureCacheFlush(cache, 0)
+        }
+      }
+    }
+
+    backgroundObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      guard let self else { return }
+      os_unfair_lock_lock(&self.stateLock)
+      self.isAppActive = false
+      os_unfair_lock_unlock(&self.stateLock)
+      NbClearLatestPixelBuffer()
+      self.renderQueue.async {
+        self.cachedPixelBuffer = nil
         if let cache = self.textureCache {
           CVMetalTextureCacheFlush(cache, 0)
         }

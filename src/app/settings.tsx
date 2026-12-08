@@ -449,6 +449,11 @@ export default function SettingsScreen() {
                   title: 'Mechanical Audio FX',
                   desc: 'Synthesized shutter curtain & dial detent clicks.',
                 },
+                {
+                  key: 'batterySaverEnabled',
+                  title: 'Battery Saver & Hibernation',
+                  desc: 'Immediately freeze camera, GPU, audio & sensors when closed or idle (60s).',
+                },
               ] as const
             ).map((toggle) => (
               <View key={toggle.key} style={styles.toggleRow}>

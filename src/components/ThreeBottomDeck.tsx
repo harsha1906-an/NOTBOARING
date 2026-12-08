@@ -282,6 +282,23 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
     }
   });
 
+  useEffect(() => {
+    const engine = bottomEngines.get(deckId);
+    if (!engine) return;
+    if (!props.isActive) {
+      if (engine.rafId != null) {
+        cancelAnimationFrame(engine.rafId);
+        engine.rafId = null;
+      }
+      engine.sim.draggingWheel = false;
+      engine.sim.draggingDrum = false;
+      engine.sim.wheelVelocity = 0;
+      return;
+    }
+    engine.dirtyFrames = Math.max(engine.dirtyFrames, 2);
+    engine.glRefs?.scheduleLoop();
+  }, [deckId, props.isActive]);
+
   // Reset blue wheel mechanical position cleanly when mode or range changes
   useEffect(() => {
     const engine = bottomEngines.get(deckId);

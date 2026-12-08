@@ -40,6 +40,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   doubleExposureEnabled: false,
   doubleExposureSaveOriginals: true,
   doubleExposure: DEFAULT_DOUBLE_EXPOSURE_CONFIG,
+  batterySaverEnabled: true,
   timerSeconds: 0,
 };
 

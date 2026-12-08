@@ -152,6 +152,7 @@ export interface AppSettings {
   doubleExposureEnabled: boolean;
   doubleExposureSaveOriginals: boolean;
   doubleExposure: DoubleExposureConfig;
+  batterySaverEnabled: boolean;
   timerSeconds: TimerSeconds;
 }
 

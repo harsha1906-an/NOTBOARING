@@ -267,6 +267,23 @@ function TopDeckImpl(props: ThreeTopDeckProps) {
   }, [deckId, props.isActive, props.isRawSlideTop, props.isManual, props.skin]);
 
   useEffect(() => {
+    const engine = topEngines.get(deckId);
+    if (!engine) return;
+    if (!props.isActive) {
+      if (engine.rafId != null) {
+        cancelAnimationFrame(engine.rafId);
+        engine.rafId = null;
+      }
+      engine.sim.dragging = false;
+      engine.sim.draggingSlide = false;
+      engine.sim.velocity = 0;
+      return;
+    }
+    engine.dirtyFrames = Math.max(engine.dirtyFrames, 2);
+    engine.glRefs?.scheduleLoop();
+  }, [deckId, props.isActive]);
+
+  useEffect(() => {
     return () => {
       const engine = topEngines.get(deckId);
       if (engine) {

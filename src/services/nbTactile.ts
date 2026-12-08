@@ -23,6 +23,8 @@ export type TactileKind =
 
 interface NbTactileNativeSpec {
   warmUp: () => void;
+  hibernate?: () => void;
+  resume?: () => void;
   setAudioProfile?: (profile: string) => void;
   setHapticProfile?: (profile: string) => void;
   setHapticStrength?: (strength: number) => void;
@@ -118,7 +120,23 @@ class NbTactileBridge {
     try {
       getNativeTactile()?.warmUp();
     } catch {
-      // ignore if native module unavailable
+      // ignore if older native binary
+    }
+  }
+
+  hibernate(): void {
+    try {
+      getNativeTactile()?.hibernate?.();
+    } catch {
+      // ignore if older native binary
+    }
+  }
+
+  resume(): void {
+    try {
+      getNativeTactile()?.resume?.();
+    } catch {
+      // ignore if older native binary
     }
   }
 

@@ -66,6 +66,7 @@ class MechanicalSoundEngine {
     brass_detent: { slots: [], nextIdx: 0, rewindDelayMs: 48 },
   };
   private dialAudioProfile: DialAudioProfile = 'soft_tap';
+  private hibernated = false;
   private drumBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 68 };
   private switchBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 64 };
   private boundaryBank: PooledAudioBank = { slots: [], nextIdx: 0, rewindDelayMs: 56 };
@@ -213,8 +214,44 @@ class MechanicalSoundEngine {
     }
   }
 
+  /** Puts native & fallback audio + haptics into immediate hibernation (releases audio session). */
+  hibernate(): void {
+    this.hibernated = true;
+    nbTactile.hibernate();
+    const allBanks: PooledAudioBank[] = [
+      this.shutterBank,
+      this.lutBank,
+      this.dialBank,
+      ...Object.values(this.vernierBanks),
+      this.drumBank,
+      this.switchBank,
+      this.boundaryBank,
+      this.advanceBank,
+      this.focusBank,
+    ];
+    for (const bank of allBanks) {
+      for (const slot of bank.slots) {
+        if (slot.resetTimer) {
+          clearTimeout(slot.resetTimer);
+          slot.resetTimer = null;
+        }
+        try {
+          slot.player.pause();
+        } catch {
+          // ignore
+        }
+        slot.state = 'idle';
+      }
+    }
+  }
+
+  resume(): void {
+    this.hibernated = false;
+    nbTactile.resume();
+  }
+
   private playFromBank(bank: PooledAudioBank, targetRate = 1): void {
-    if (!this.enabled) return;
+    if (!this.enabled || this.hibernated) return;
     if (!this.playersLoaded) {
       this.warmUp();
     }

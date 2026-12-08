@@ -12,7 +12,7 @@ import {
 import { File } from 'expo-file-system';
 import { Image as ExpoImage } from 'expo-image';
 import { router, useFocusEffect } from 'expo-router';
-import { Camera as CameraIcon, Layers, RefreshCw, Sparkles, X, Zap, ZapOff } from 'lucide-react-native';
+import { Camera as CameraIcon, Layers, Moon, RefreshCw, Sparkles, X, Zap, ZapOff } from 'lucide-react-native';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -56,6 +56,7 @@ import {
 } from '@/components/ViewfinderOverlays';
 import { useCameraStore } from '@/context/CameraStoreContext';
 import { haptics } from '@/services/haptics';
+import { cancelDoubleExposureProcessing } from '@/services/doubleExposureEngine';
 import {
   captureAndProcessPhoto,
   captureFirstExposure,
@@ -130,20 +131,9 @@ export default function CameraScreen() {
   const [cameraPosition, setCameraPosition] = useState<'back' | 'front'>('back');
   const [isScreenFocused, setIsScreenFocused] = useState(true);
   const [isAppActive, setIsAppActive] = useState(AppState.currentState === 'active');
-
-  useFocusEffect(
-    useCallback(() => {
-      setIsScreenFocused(true);
-      return () => setIsScreenFocused(false);
-    }, []),
-  );
-
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => {
-      setIsAppActive(state === 'active');
-    });
-    return () => sub.remove();
-  }, []);
+  const [hibernatedByIdle, setHibernatedByIdle] = useState(false);
+  const lastActivityAtRef = useRef(0);
+  const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const allDevices = useCameraDevices();
   const primaryDevice = useCameraDevice(cameraPosition, {
@@ -228,6 +218,54 @@ export default function CameraScreen() {
   const [firstExposure, setFirstExposure] = useState<FirstExposureResult | null>(null);
   const [secondExposure, setSecondExposure] = useState<ExposureFrameResult | null>(null);
   const [savingDoubleExposure, setSavingDoubleExposure] = useState(false);
+
+  const wakeFromHibernation = useCallback(() => {
+    lastActivityAtRef.current = Date.now();
+    soundEngine.resume();
+    if (hibernatedByIdle) {
+      setHibernatedByIdle(false);
+      setSessionTick((t) => t + 1);
+    }
+  }, [hibernatedByIdle]);
+
+  useFocusEffect(
+    useCallback(() => {
+      setIsScreenFocused(true);
+      lastActivityAtRef.current = Date.now();
+      return () => setIsScreenFocused(false);
+    }, []),
+  );
+
+  useEffect(() => {
+    lastActivityAtRef.current = Date.now();
+    const sub = AppState.addEventListener('change', (state) => {
+      const active = state === 'active';
+      setIsAppActive(active);
+      if (!active) {
+        // Immediate deep hibernation: cut torch, audio engine, haptics, countdowns, and pending GPU jobs
+        setTorchOn(false);
+        if (countdownTimerRef.current) {
+          clearInterval(countdownTimerRef.current);
+          countdownTimerRef.current = null;
+          setCountdown(null);
+        }
+        cancelDoubleExposureProcessing();
+        soundEngine.hibernate();
+      } else {
+        lastActivityAtRef.current = Date.now();
+        setHibernatedByIdle(false);
+        soundEngine.resume();
+        setSessionTick((t) => t + 1);
+      }
+    });
+    return () => {
+      sub.remove();
+      if (countdownTimerRef.current) {
+        clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const [manual, setManual] = useState<ManualControlsState>({
     isManual: false,
@@ -1099,10 +1137,16 @@ export default function CameraScreen() {
     }
     let remaining: number = settings.timerSeconds;
     setCountdown(remaining);
-    const timer = setInterval(() => {
+    if (countdownTimerRef.current) {
+      clearInterval(countdownTimerRef.current);
+    }
+    countdownTimerRef.current = setInterval(() => {
       remaining -= 1;
       if (remaining <= 0) {
-        clearInterval(timer);
+        if (countdownTimerRef.current) {
+          clearInterval(countdownTimerRef.current);
+          countdownTimerRef.current = null;
+        }
         setCountdown(null);
         executeCapture();
       } else {
@@ -1360,7 +1404,44 @@ export default function CameraScreen() {
   const isRawSlideTop = settings.captureFormat !== 'graded_jpeg';
   const latestThumb = gallery[0]?.gradedUri;
 
-  const isCameraActive = isScreenFocused && isAppActive;
+  const isOverlayBlockingCamera = Boolean(
+    polaroidItem || (settings.doubleExposureEnabled && firstExposure && secondExposure),
+  );
+  const isCameraActive =
+    isScreenFocused && isAppActive && !isOverlayBlockingCamera && !hibernatedByIdle;
+
+  // Auto-hibernate foreground optical sensor & WebGL/sensors if left idle > 60s when Battery Saver is enabled
+  useEffect(() => {
+    if (
+      !(settings.batterySaverEnabled ?? true) ||
+      !isScreenFocused ||
+      !isAppActive ||
+      isOverlayBlockingCamera ||
+      hibernatedByIdle
+    ) {
+      return;
+    }
+    const interval = setInterval(() => {
+      if (isCapturing || countdown != null) {
+        lastActivityAtRef.current = Date.now();
+        return;
+      }
+      if (Date.now() - lastActivityAtRef.current >= 60_000) {
+        setTorchOn(false);
+        soundEngine.hibernate();
+        setHibernatedByIdle(true);
+      }
+    }, 10_000);
+    return () => clearInterval(interval);
+  }, [
+    countdown,
+    hibernatedByIdle,
+    isAppActive,
+    isCapturing,
+    isOverlayBlockingCamera,
+    isScreenFocused,
+    settings.batterySaverEnabled,
+  ]);
   const targetExposure =
     manual.isManual && manual.exposureLocked ? undefined : manual.exposureBias;
   const targetTorchMode = torchOn && cameraPosition === 'back' && device?.hasTorch ? 'on' : 'off';
@@ -1513,8 +1594,12 @@ export default function CameraScreen() {
   }
 
   return (
-    <DynamicLightingChassis skin={skin}>
-      <SafeAreaView style={styles.safeArea} edges={['top', 'bottom']}>
+    <DynamicLightingChassis skin={skin} isActive={isCameraActive}>
+      <SafeAreaView
+        style={styles.safeArea}
+        edges={['top', 'bottom']}
+        onTouchStartCapture={wakeFromHibernation}
+      >
         {/* TOP 3D THREE.JS HARDWARE DECK */}
         <View style={styles.topDeck}>
           <HardwareErrorBoundary fallbackLabel="Top Hardware Deck">
@@ -1599,6 +1684,14 @@ export default function CameraScreen() {
               <CompositionGrid mode={settings.gridMode} />
               <FocusReticle point={focusPoint} accentColor={skin.wheelHorizontal} />
               <ShutterCurtainOverlay triggerKey={shutterBlinkKey} />
+
+              {hibernatedByIdle ? (
+                <Pressable onPress={wakeFromHibernation} style={styles.hibernateOverlay}>
+                  <Moon size={28} color={skin.wheelHorizontal} />
+                  <Text style={styles.hibernateTitle}>HIBERNATING • POWER SAVER</Text>
+                  <Text style={styles.hibernateSub}>Tap anywhere to wake camera & GPU</Text>
+                </Pressable>
+              ) : null}
 
               {/* Interactive Top LUT Pill + Flash + Camera Flip + Histogram */}
               <View style={styles.topHudOverlay}>
@@ -2379,5 +2472,24 @@ const styles = StyleSheet.create({
   },
   bottomDeck: {
     width: '100%',
+  },
+  hibernateOverlay: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(8, 9, 12, 0.94)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    zIndex: 25,
+  },
+  hibernateTitle: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '900',
+    letterSpacing: 1.4,
+  },
+  hibernateSub: {
+    color: '#9CA3AF',
+    fontSize: 11,
+    fontWeight: '600',
   },
 });

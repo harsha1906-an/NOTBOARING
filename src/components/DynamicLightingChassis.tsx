@@ -1,6 +1,6 @@
 import { Accelerometer } from 'expo-sensors';
-import React, { createContext, useContext, useEffect } from 'react';
-import { StyleSheet, View } from 'react-native';
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import { AppState, StyleSheet, View } from 'react-native';
 import Animated, {
   type SharedValue,
   useAnimatedStyle,
@@ -37,24 +37,47 @@ export function useChassisLight(): SharedValue<LightVector> {
 
 interface DynamicLightingChassisProps {
   skin: CameraSkin;
+  isActive?: boolean;
   children: React.ReactNode;
 }
 
 /**
  * Renders the 3D physical camera chassis and provides an accelerometer-driven
  * studio light vector shared with all Skia 3D buttons, switches, and knurled dials.
+ * Immediately stops CoreMotion polling in background/hibernation to eliminate battery drain.
  */
-export function DynamicLightingChassis({ skin, children }: DynamicLightingChassisProps) {
+export function DynamicLightingChassis({
+  skin,
+  isActive = true,
+  children,
+}: DynamicLightingChassisProps) {
   const tiltX = useSharedValue(0);
   const tiltY = useSharedValue(0);
   const lightVecSV = useSharedValue<LightVector>({ x: -0.45, y: 0.72 });
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
 
   useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      setAppActive(state === 'active');
+    });
+    return () => sub.remove();
+  }, []);
+
+  const sensorsEnabled = appActive && isActive;
+
+  useEffect(() => {
+    if (!sensorsEnabled) {
+      tiltX.set(0);
+      tiltY.set(0);
+      return;
+    }
+
+    let cancelled = false;
     let sub: ReturnType<typeof Accelerometer.addListener> | null = null;
     Accelerometer.isAvailableAsync()
       .then((available) => {
-        if (!available) return;
-        Accelerometer.setUpdateInterval(320);
+        if (!available || cancelled) return;
+        Accelerometer.setUpdateInterval(450);
         sub = Accelerometer.addListener(({ x, y }) => {
           const cx = Math.max(-1, Math.min(1, x));
           const cy = Math.max(-1, Math.min(1, y));
@@ -75,9 +98,11 @@ export function DynamicLightingChassis({ skin, children }: DynamicLightingChassi
       .catch(() => {});
 
     return () => {
+      cancelled = true;
       sub?.remove();
+      sub = null;
     };
-  }, [lightVecSV, tiltX, tiltY]);
+  }, [lightVecSV, sensorsEnabled, tiltX, tiltY]);
 
   const sheenStyle = useAnimatedStyle(() => ({
     transform: [

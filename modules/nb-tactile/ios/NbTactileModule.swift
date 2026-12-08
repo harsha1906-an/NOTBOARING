@@ -23,6 +23,11 @@ public class NbTactileModule: Module {
   private var focusBuffer: AVAudioPCMBuffer?
   private var advanceBuffer: AVAudioPCMBuffer?
   private var configObserver: NSObjectProtocol?
+  private var resignObserver: NSObjectProtocol?
+  private var bgObserver: NSObjectProtocol?
+  private var activeObserver: NSObjectProtocol?
+  private var idleSleepWorkItem: DispatchWorkItem?
+  private var isHibernated: Bool = false
 
   private var heavyGen: UIImpactFeedbackGenerator?
   private var rigidGen: UIImpactFeedbackGenerator?
@@ -40,6 +45,7 @@ public class NbTactileModule: Module {
     Name("NbTactile")
 
     OnCreate {
+      self.setupLifecycleObservers()
       DispatchQueue.main.async {
         self.prepareHaptics()
       }
@@ -49,25 +55,26 @@ public class NbTactileModule: Module {
     }
 
     OnDestroy {
-      if let obs = self.configObserver {
-        NotificationCenter.default.removeObserver(obs)
-        self.configObserver = nil
-      }
-      self.audioQueue.async {
-        self.engine?.stop()
-        self.players.removeAll()
-        self.engine = nil
-        self.engineReady = false
-      }
+      self.removeLifecycleObservers()
+      self.shutdownForHibernation(deactivateSession: true)
     }
 
     Function("warmUp") {
+      self.isHibernated = false
       DispatchQueue.main.async {
         self.prepareHaptics()
       }
       self.audioQueue.async {
         self.prepareAudioEngine()
       }
+    }
+
+    Function("hibernate") {
+      self.shutdownForHibernation(deactivateSession: true)
+    }
+
+    Function("resume") {
+      self.isHibernated = false
     }
 
     Function("setAudioProfile") { (profile: String) in
@@ -139,7 +146,95 @@ public class NbTactileModule: Module {
     ensureCoreHaptics()
   }
 
+  private func setupLifecycleObservers() {
+    removeLifecycleObservers()
+    resignObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.willResignActiveNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      self?.shutdownForHibernation(deactivateSession: true)
+    }
+    bgObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      self?.shutdownForHibernation(deactivateSession: true)
+    }
+    activeObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didBecomeActiveNotification,
+      object: nil,
+      queue: nil
+    ) { [weak self] _ in
+      self?.isHibernated = false
+    }
+  }
+
+  private func removeLifecycleObservers() {
+    if let obs = configObserver {
+      NotificationCenter.default.removeObserver(obs)
+      configObserver = nil
+    }
+    if let obs = resignObserver {
+      NotificationCenter.default.removeObserver(obs)
+      resignObserver = nil
+    }
+    if let obs = bgObserver {
+      NotificationCenter.default.removeObserver(obs)
+      bgObserver = nil
+    }
+    if let obs = activeObserver {
+      NotificationCenter.default.removeObserver(obs)
+      activeObserver = nil
+    }
+  }
+
+  private func shutdownForHibernation(deactivateSession: Bool) {
+    isHibernated = true
+    DispatchQueue.main.async {
+      self.hapticEngine?.stop(completionHandler: nil)
+      self.hapticEngine = nil
+    }
+    audioQueue.async {
+      self.idleSleepWorkItem?.cancel()
+      self.idleSleepWorkItem = nil
+      for node in self.players {
+        node.stop()
+      }
+      if let obs = self.configObserver {
+        NotificationCenter.default.removeObserver(obs)
+        self.configObserver = nil
+      }
+      self.engine?.stop()
+      self.engine?.reset()
+      self.players.removeAll()
+      self.engine = nil
+      self.engineReady = false
+      if deactivateSession {
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+      }
+    }
+  }
+
+  private func scheduleIdleAudioSleep() {
+    idleSleepWorkItem?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      for node in self.players {
+        node.stop()
+      }
+      self.engine?.pause()
+      self.engine?.stop()
+      self.engineReady = false
+      try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    }
+    idleSleepWorkItem = work
+    audioQueue.asyncAfter(deadline: .now() + 12.0, execute: work)
+  }
+
   private func ensureCoreHaptics() {
+    guard !isHibernated else { return }
     guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
     if hapticEngine == nil {
       do {
@@ -469,9 +564,18 @@ public class NbTactileModule: Module {
   }
 
   private func prepareAudioEngine() {
-    if engineReady, engine != nil {
-      if engine?.isRunning == false {
-        try? engine?.start()
+    guard !isHibernated else { return }
+    if let existing = engine {
+      if !engineReady || !existing.isRunning {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? session.setActive(true)
+        do {
+          try existing.start()
+          engineReady = true
+        } catch {
+          engineReady = false
+        }
       }
       return
     }
@@ -604,8 +708,10 @@ public class NbTactileModule: Module {
   }
 
   private func fireVernierSound(profile: String, speedNorm: Double) {
+    guard !isHibernated else { return }
     let clamped = min(1.0, max(0.0, abs(speedNorm)))
     audioQueue.async {
+      guard !self.isHibernated else { return }
       self.prepareAudioEngine()
       guard self.engineReady, let eng = self.engine, !self.players.isEmpty else { return }
       if !eng.isRunning {
@@ -625,16 +731,19 @@ public class NbTactileModule: Module {
       if !voice.isPlaying {
         voice.play()
       }
+      self.scheduleIdleAudioSleep()
     }
   }
 
   private func fireSound(kind: String, speedNorm: Double) {
+    guard !isHibernated else { return }
     if kind == "vernier" {
       fireVernierSound(profile: audioProfile, speedNorm: speedNorm)
       return
     }
     let clamped = min(1.0, max(0.0, abs(speedNorm)))
     audioQueue.async {
+      guard !self.isHibernated else { return }
       self.prepareAudioEngine()
       guard self.engineReady, let eng = self.engine, !self.players.isEmpty else { return }
       if !eng.isRunning {
@@ -673,6 +782,7 @@ public class NbTactileModule: Module {
       if !voice.isPlaying {
         voice.play()
       }
+      self.scheduleIdleAudioSleep()
     }
   }
 }
