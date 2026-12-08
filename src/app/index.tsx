@@ -720,12 +720,34 @@ export default function CameraScreen() {
             useUltraWideOverride: false,
           });
         }
-        if (maxZ >= wideBase * 4.8) {
-          const teleMult = maxZ >= wideBase * 7.8 ? 8 : 5;
+        // Detect true hardware telephoto switch factor (e.g. 4x on iPhone 17 Pro, 5x on 15/16 Pro, 3x on 13/14 Pro)
+        const switchFactors = primaryDevice.zoomLensSwitchFactors ?? [];
+        const rawTeleSwitch = switchFactors.length >= 2 ? switchFactors[1] / Math.max(0.1, wideBase) : 0;
+        const snappedTele = rawTeleSwitch >= 2.5 ? Math.round(rawTeleSwitch * 2) / 2 : 0;
+        const primaryTeleMult =
+          snappedTele >= 2.5 && maxZ >= wideBase * (snappedTele - 0.15)
+            ? snappedTele
+            : maxZ >= wideBase * 7.8
+              ? 4
+              : maxZ >= wideBase * 4.8
+                ? 5
+                : maxZ >= wideBase * 2.9
+                  ? 3
+                  : 0;
+        if (primaryTeleMult > 0) {
           stops.push({
-            label: `${teleMult}`,
-            value: Number(Math.min(maxZ, wideBase * teleMult).toFixed(2)),
-            displayValue: teleMult,
+            label: `${primaryTeleMult}`,
+            value: Number(Math.min(maxZ, wideBase * primaryTeleMult).toFixed(2)),
+            displayValue: primaryTeleMult,
+            useUltraWideOverride: false,
+          });
+        }
+        // iPhone 17 Pro also supports 8x optical-quality 12MP telephoto crop above the 4x tetraprism
+        if (maxZ >= wideBase * 7.8 && primaryTeleMult < 7.5) {
+          stops.push({
+            label: '8',
+            value: Number(Math.min(maxZ, wideBase * 8).toFixed(2)),
+            displayValue: 8,
             useUltraWideOverride: false,
           });
         }
@@ -769,14 +791,35 @@ export default function CameraScreen() {
         useUltraWideOverride: false,
       });
     }
-    if (maxZ >= 4.8 && cameraPosition === 'back') {
-      const teleMult = maxZ >= 7.8 ? 8 : 5;
-      stops.push({
-        label: `${teleMult}`,
-        value: Math.min(teleMult, maxZ),
-        displayValue: teleMult,
-        useUltraWideOverride: false,
-      });
+    if (cameraPosition === 'back') {
+      if (maxZ >= 7.8) {
+        stops.push({
+          label: '4',
+          value: Math.min(4, maxZ),
+          displayValue: 4,
+          useUltraWideOverride: false,
+        });
+        stops.push({
+          label: '8',
+          value: Math.min(8, maxZ),
+          displayValue: 8,
+          useUltraWideOverride: false,
+        });
+      } else if (maxZ >= 4.8) {
+        stops.push({
+          label: '5',
+          value: Math.min(5, maxZ),
+          displayValue: 5,
+          useUltraWideOverride: false,
+        });
+      } else if (maxZ >= 3.8) {
+        stops.push({
+          label: '4',
+          value: Math.min(4, maxZ),
+          displayValue: 4,
+          useUltraWideOverride: false,
+        });
+      }
     }
     return stops;
   }, [cameraPosition, isVirtualUltraWide, neutralBackZoom, primaryDevice, ultraWideBackDevice]);
@@ -1514,6 +1557,12 @@ export default function CameraScreen() {
     a.showToast(nextTop ? 'SUPERRAW .DNG + LUT' : 'GRADED .JPG');
   }, []);
 
+  const handleToggleFlashSlide = useCallback((nextTop: boolean) => {
+    setTorchOn(false);
+    setFlashMode(nextTop ? 'on' : 'off');
+    actionsRef.current.showToast(nextTop ? '⚡ FLASH ON' : 'FLASH OFF');
+  }, []);
+
   const handleNextZoom = useCallback(() => {
     const a = actionsRef.current;
     a.selectZoomStop((a.currentZoomIndex + 1) % a.zoomCount);
@@ -1604,16 +1653,17 @@ export default function CameraScreen() {
         <View style={styles.topDeck}>
           <HardwareErrorBoundary fallbackLabel="Top Hardware Deck">
             <ThreeTopDeck
+              key={skin.isMaterial ? 'top-m3' : 'top-classic'}
               skin={skin}
               isActive={isCameraActive}
               lutIndex={activeLutIndex}
               lutCount={allLuts.length}
               isManual={manual.isManual}
-              isRawSlideTop={isRawSlideTop}
+              isRawSlideTop={skin.isMaterial ? flashMode !== 'off' || torchOn : isRawSlideTop}
               onPressSliders={handlePressSliders}
               onToggleAutoManual={handleToggleAutoManual}
               onLutIndexChange={handleLutIndexChange}
-              onToggleRawSlide={handleToggleRawSlide}
+              onToggleRawSlide={skin.isMaterial ? handleToggleFlashSlide : handleToggleRawSlide}
             />
           </HardwareErrorBoundary>
         </View>
@@ -1622,15 +1672,31 @@ export default function CameraScreen() {
         <View
           style={[
             styles.viewfinderPocket,
-            {
-              backgroundColor: skin.pocketDark,
-              borderTopColor: skin.bodyBevelDark,
-              borderBottomColor: skin.pocketHighlight,
-            },
+            skin.isMaterial
+              ? {
+                  backgroundColor: skin.bodyBg,
+                  borderRadius: 26,
+                  padding: 2,
+                  borderTopWidth: 1,
+                  borderBottomWidth: 1,
+                  borderLeftWidth: 1,
+                  borderRightWidth: 1,
+                  borderColor: skin.bodyBevelLight,
+                }
+              : {
+                  backgroundColor: skin.pocketDark,
+                  borderTopColor: skin.bodyBevelDark,
+                  borderBottomColor: skin.pocketHighlight,
+                },
           ]}
         >
           <GestureDetector gesture={viewfinderGesture}>
-            <View style={styles.viewfinderInner}>
+            <View
+              style={[
+                styles.viewfinderInner,
+                skin.isMaterial && { borderRadius: 24 },
+              ]}
+            >
               {device ? (
                 <HardwareErrorBoundary fallbackLabel="Viewfinder Sensor">
                   <StableSkiaCamera
@@ -1693,7 +1759,7 @@ export default function CameraScreen() {
                 </Pressable>
               ) : null}
 
-              {/* Interactive Top LUT Pill + Flash + Camera Flip + Histogram */}
+              {/* Interactive Top LUT Pill + Quick Controls + Histogram */}
               <View style={styles.topHudOverlay}>
                 <Pressable
                   onPress={() => {
@@ -1701,43 +1767,92 @@ export default function CameraScreen() {
                     soundEngine.playSwitch();
                     setLutDrawerOpen((prev) => !prev);
                   }}
-                  style={styles.lutBadgePill}
+                  style={[
+                    styles.lutBadgePill,
+                    skin.isMaterial && {
+                      backgroundColor: skin.m3Cream ?? '#EAE3C7',
+                      borderColor: 'transparent',
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                    },
+                  ]}
                 >
-                  <View style={[styles.lutBadgeTag, { backgroundColor: skin.wheelHorizontal }]}>
-                    <Text style={styles.lutBadgeTagText}>{activeLut.badge}</Text>
-                  </View>
-                  <Text style={styles.lutBadgeName} numberOfLines={1}>
-                    {activeLut.name} • {Math.round(settings.lutIntensity * 100)}% {lutDrawerOpen ? '▴' : '▾'}
+                  {!skin.isMaterial ? (
+                    <View style={[styles.lutBadgeTag, { backgroundColor: skin.wheelHorizontal }]}>
+                      <Text style={styles.lutBadgeTagText}>{activeLut.badge}</Text>
+                    </View>
+                  ) : null}
+                  <Text
+                    style={[
+                      styles.lutBadgeName,
+                      skin.isMaterial && {
+                        color: skin.m3CreamText ?? '#1B1D13',
+                        fontSize: 11,
+                      },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {skin.isMaterial
+                      ? `${activeLut.name} ${lutDrawerOpen ? '▴' : '▾'}`
+                      : `${activeLut.name} • ${Math.round(settings.lutIntensity * 100)}% ${lutDrawerOpen ? '▴' : '▾'}`}
                   </Text>
                 </Pressable>
 
                 <View style={styles.topRightHud}>
                   <View style={styles.hudQuickBtns}>
-                    <Pressable
-                      onPress={cycleFlashMode}
-                      onLongPress={toggleTorch}
-                      style={[
-                        styles.hudActionBtn,
-                        (flashMode !== 'off' || torchOn) && {
-                          borderColor: skin.wheelHorizontal,
-                          backgroundColor: 'rgba(255, 200, 10, 0.22)',
-                        },
-                      ]}
-                    >
-                      {flashMode === 'off' && !torchOn ? (
-                        <ZapOff size={12} color="#D4D4D8" />
-                      ) : (
-                        <Zap size={12} color={skin.wheelHorizontal} />
-                      )}
-                      <Text
+                    {skin.isMaterial ? (
+                      <Pressable
+                        onPress={() => {
+                          haptics.buttonPressRelease();
+                          soundEngine.playSwitch();
+                          handleToggleRawSlide(!isRawSlideTop);
+                        }}
                         style={[
-                          styles.hudActionText,
-                          (flashMode !== 'off' || torchOn) && { color: skin.wheelHorizontal },
+                          styles.hudActionBtn,
+                          {
+                            backgroundColor: isRawSlideTop
+                              ? (skin.m3PillLime ?? skin.wheelVertical)
+                              : 'rgba(22, 24, 17, 0.76)',
+                            borderColor: isRawSlideTop ? 'transparent' : 'rgba(255,255,255,0.14)',
+                          },
                         ]}
                       >
-                        {torchOn ? 'TORCH' : flashMode.toUpperCase()}
-                      </Text>
-                    </Pressable>
+                        <Text
+                          style={[
+                            styles.hudActionText,
+                            isRawSlideTop && { color: skin.m3CreamText ?? '#1B1D13' },
+                          ]}
+                        >
+                          {isRawSlideTop ? 'RAW+LUT' : 'JPEG'}
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <Pressable
+                        onPress={cycleFlashMode}
+                        onLongPress={toggleTorch}
+                        style={[
+                          styles.hudActionBtn,
+                          (flashMode !== 'off' || torchOn) && {
+                            borderColor: skin.wheelHorizontal,
+                            backgroundColor: 'rgba(255, 200, 10, 0.22)',
+                          },
+                        ]}
+                      >
+                        {flashMode === 'off' && !torchOn ? (
+                          <ZapOff size={12} color="#D4D4D8" />
+                        ) : (
+                          <Zap size={12} color={skin.wheelHorizontal} />
+                        )}
+                        <Text
+                          style={[
+                            styles.hudActionText,
+                            (flashMode !== 'off' || torchOn) && { color: skin.wheelHorizontal },
+                          ]}
+                        >
+                          {torchOn ? 'TORCH' : flashMode.toUpperCase()}
+                        </Text>
+                      </Pressable>
+                    )}
 
                     <Pressable
                       onPress={cycleBloomPreset}
@@ -1749,20 +1864,45 @@ export default function CameraScreen() {
                       }}
                       style={[
                         styles.hudActionBtn,
-                        (settings.bloomAmount ?? 0) > 0.01 && {
-                          borderColor: skin.wheelHorizontal,
-                          backgroundColor: 'rgba(255, 200, 10, 0.22)',
+                        skin.isMaterial && {
+                          backgroundColor:
+                            (settings.bloomAmount ?? 0) > 0.01
+                              ? (skin.m3PillLime ?? skin.wheelVertical)
+                              : 'rgba(22, 24, 17, 0.76)',
+                          borderColor:
+                            (settings.bloomAmount ?? 0) > 0.01
+                              ? 'transparent'
+                              : 'rgba(255,255,255,0.14)',
                         },
+                        !skin.isMaterial &&
+                          (settings.bloomAmount ?? 0) > 0.01 && {
+                            borderColor: skin.wheelHorizontal,
+                            backgroundColor: 'rgba(255, 200, 10, 0.22)',
+                          },
                       ]}
                     >
                       <Sparkles
                         size={12}
-                        color={(settings.bloomAmount ?? 0) > 0.01 ? skin.wheelHorizontal : '#D4D4D8'}
+                        color={
+                          skin.isMaterial
+                            ? (settings.bloomAmount ?? 0) > 0.01
+                              ? (skin.m3CreamText ?? '#1B1D13')
+                              : '#E6E4D8'
+                            : (settings.bloomAmount ?? 0) > 0.01
+                              ? skin.wheelHorizontal
+                              : '#D4D4D8'
+                        }
                       />
                       <Text
                         style={[
                           styles.hudActionText,
-                          (settings.bloomAmount ?? 0) > 0.01 && { color: skin.wheelHorizontal },
+                          skin.isMaterial
+                            ? (settings.bloomAmount ?? 0) > 0.01 && {
+                                color: skin.m3CreamText ?? '#1B1D13',
+                              }
+                            : (settings.bloomAmount ?? 0) > 0.01 && {
+                                color: skin.wheelHorizontal,
+                              },
                         ]}
                       >
                         {(settings.bloomAmount ?? 0) > 0.01
@@ -1776,48 +1916,83 @@ export default function CameraScreen() {
                       onLongPress={cycleDoubleBlend}
                       style={[
                         styles.hudActionBtn,
-                        settings.doubleExposureEnabled && {
-                          borderColor: skin.wheelHorizontal,
-                          backgroundColor: 'rgba(255, 200, 10, 0.22)',
+                        skin.isMaterial && {
+                          backgroundColor: settings.doubleExposureEnabled
+                            ? (skin.m3PillLime ?? skin.wheelVertical)
+                            : 'rgba(22, 24, 17, 0.76)',
+                          borderColor: settings.doubleExposureEnabled
+                            ? 'transparent'
+                            : 'rgba(255,255,255,0.14)',
                         },
+                        !skin.isMaterial &&
+                          settings.doubleExposureEnabled && {
+                            borderColor: skin.wheelHorizontal,
+                            backgroundColor: 'rgba(255, 200, 10, 0.22)',
+                          },
                       ]}
                     >
                       <Layers
                         size={12}
-                        color={settings.doubleExposureEnabled ? skin.wheelHorizontal : '#D4D4D8'}
+                        color={
+                          skin.isMaterial
+                            ? settings.doubleExposureEnabled
+                              ? (skin.m3CreamText ?? '#1B1D13')
+                              : '#E6E4D8'
+                            : settings.doubleExposureEnabled
+                              ? skin.wheelHorizontal
+                              : '#D4D4D8'
+                        }
                       />
                       <Text
                         style={[
                           styles.hudActionText,
-                          settings.doubleExposureEnabled && { color: skin.wheelHorizontal },
+                          skin.isMaterial
+                            ? settings.doubleExposureEnabled && {
+                                color: skin.m3CreamText ?? '#1B1D13',
+                              }
+                            : settings.doubleExposureEnabled && {
+                                color: skin.wheelHorizontal,
+                              },
                         ]}
                       >
                         {settings.doubleExposureEnabled ? (firstExposure ? '2X 2/2' : '2X 1/2') : '2X'}
                       </Text>
                     </Pressable>
 
-                    <Pressable onPress={toggleCameraPosition} style={styles.hudActionBtn}>
-                      <RefreshCw size={12} color="#FFFFFF" />
-                      <Text style={styles.hudActionText}>
-                        {cameraPosition === 'back' ? 'REAR' : 'FRONT'}
-                      </Text>
-                    </Pressable>
+                    {!skin.isMaterial ? (
+                      <Pressable onPress={toggleCameraPosition} style={styles.hudActionBtn}>
+                        <RefreshCw size={12} color="#FFFFFF" />
+                        <Text style={styles.hudActionText}>
+                          {cameraPosition === 'back' ? 'REAR' : 'FRONT'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
                   </View>
 
                   {settings.showHistogram ? (
                     <View style={styles.histCorner} pointerEvents="none">
-                      <LiveHistogram bins={exposureMeterBins} accentColor={skin.wheelHorizontal} />
+                      <LiveHistogram
+                        bins={exposureMeterBins}
+                        accentColor={skin.isMaterial ? (skin.m3PillLime ?? skin.wheelHorizontal) : skin.wheelHorizontal}
+                      />
                     </View>
                   ) : null}
                 </View>
               </View>
 
-              {/* Quick Lens Switcher Rail (0.5× Ultra-Wide / 1× / 2× / 5×) */}
+              {/* Quick Lens Switcher Rail (0.5× / 1× / 2× / 4× / 8× + Unified Rear/Front in M3) */}
               {zoomStops.length > 0 ? (
                 <View
                   style={[
                     styles.lensRail,
                     { bottom: manual.isManual ? 124 : 10 },
+                    skin.isMaterial && {
+                      backgroundColor: 'rgba(20, 22, 16, 0.78)',
+                      borderColor: 'rgba(255,255,255,0.14)',
+                      paddingHorizontal: 4,
+                      paddingVertical: 3,
+                      gap: 2,
+                    },
                   ]}
                 >
                   {zoomStops.map((stop, idx) => {
@@ -1832,16 +2007,26 @@ export default function CameraScreen() {
                         }}
                         style={[
                           styles.lensChip,
-                          active && {
-                            borderColor: skin.wheelHorizontal,
-                            backgroundColor: 'rgba(255, 200, 10, 0.26)',
-                          },
+                          active &&
+                            (skin.isMaterial
+                              ? {
+                                  backgroundColor: skin.m3PillLime ?? skin.wheelVertical,
+                                  borderColor: 'transparent',
+                                }
+                              : {
+                                  borderColor: skin.wheelHorizontal,
+                                  backgroundColor: 'rgba(255, 200, 10, 0.26)',
+                                }),
                         ]}
                       >
                         <Text
                           style={[
                             styles.lensChipText,
-                            active && { color: skin.wheelHorizontal },
+                            active && {
+                              color: skin.isMaterial
+                                ? (skin.m3CreamText ?? '#1B1D13')
+                                : skin.wheelHorizontal,
+                            },
                           ]}
                         >
                           {stop.label}×
@@ -1849,6 +2034,48 @@ export default function CameraScreen() {
                       </Pressable>
                     );
                   })}
+
+                  {skin.isMaterial ? (
+                    <Pressable
+                      onPress={toggleCameraPosition}
+                      style={[
+                        styles.lensChip,
+                        {
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          borderLeftWidth: 1,
+                          borderLeftColor: 'rgba(255,255,255,0.16)',
+                          borderRadius: 999,
+                          paddingLeft: 9,
+                          marginLeft: 2,
+                        },
+                        cameraPosition === 'front' && {
+                          backgroundColor: skin.m3PillLime ?? skin.wheelVertical,
+                          borderColor: 'transparent',
+                        },
+                      ]}
+                    >
+                      <RefreshCw
+                        size={11}
+                        color={
+                          cameraPosition === 'front'
+                            ? (skin.m3CreamText ?? '#1B1D13')
+                            : '#E6E4D8'
+                        }
+                      />
+                      <Text
+                        style={[
+                          styles.lensChipText,
+                          cameraPosition === 'front' && {
+                            color: skin.m3CreamText ?? '#1B1D13',
+                          },
+                        ]}
+                      >
+                        {cameraPosition === 'back' ? 'Rear' : 'Front'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               ) : null}
 
@@ -2079,6 +2306,7 @@ export default function CameraScreen() {
         <View style={styles.bottomDeck}>
           <HardwareErrorBoundary fallbackLabel="Bottom Hardware Deck">
             <ThreeBottomDeck
+              key={skin.isMaterial ? 'bot-m3' : 'bot-classic'}
               skin={skin}
               isActive={isCameraActive}
               zoomLabel={zoomStops[currentZoomIndex]?.label ?? '1'}

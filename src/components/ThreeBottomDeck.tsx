@@ -343,8 +343,11 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
   const updateGalleryOverlayRect = useCallback(
     (camera: THREE.PerspectiveCamera, width: number, height: number) => {
       if (width <= 0 || height <= 0) return;
-      const center = new THREE.Vector3(-2.42, -0.7, -0.18).project(camera);
-      const edge = new THREE.Vector3(-2.42 + 0.48, -0.7, -0.18).project(camera);
+      const isM3 = Boolean(skin.isMaterial);
+      const gy = isM3 ? 0 : -0.7;
+      const rad = isM3 ? 0.58 : 0.48;
+      const center = new THREE.Vector3(-2.42, gy, -0.18).project(camera);
+      const edge = new THREE.Vector3(-2.42 + rad, gy, -0.18).project(camera);
       const cx = (center.x * 0.5 + 0.5) * width;
       const cy = (-center.y * 0.5 + 0.5) * height;
       const ex = (edge.x * 0.5 + 0.5) * width;
@@ -356,7 +359,7 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
         size,
       });
     },
-    [],
+    [skin.isMaterial],
   );
 
   // Update drum target angle whenever zoomLabel changes
@@ -408,9 +411,9 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
     if (!refs) return;
 
     refs.scene.background = new THREE.Color(skin.bodyBg);
-    refs.chassisMat.color.set(skin.bodyBg);
-    refs.chassisMat.metalness = skin.isMetallic ? 0.42 : 0.05;
-    refs.chassisMat.roughness = skin.isMetallic ? 0.34 : 0.6;
+    refs.chassisMat.color.set(skin.isMaterial ? (skin.m3DeckCard ?? skin.bodySurface) : skin.bodyBg);
+    refs.chassisMat.metalness = skin.isMaterial ? 0.02 : (skin.isMetallic ? 0.42 : 0.05);
+    refs.chassisMat.roughness = skin.isMaterial ? 0.72 : (skin.isMetallic ? 0.34 : 0.6);
     refs.chassisMat.needsUpdate = true;
 
     refs.pocketMat.color.set(skin.pocketDark);
@@ -424,7 +427,9 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
 
     const prevShutter = refs.shutterTex;
     const prevDrum = refs.drumTex;
-    refs.shutterTex = createCircleCapTexture('plus', skin.shutterCore);
+    refs.shutterTex = skin.isMaterial
+      ? createCircleCapTexture('plus', skin.shutterCore, skin.m3CreamText ?? '#1B1D13', skin.shutterRing)
+      : createCircleCapTexture('plus', skin.shutterCore);
     refs.drumTex = createDrumLabelTexture(skin.accent);
     refs.shutterTopMat.map = refs.shutterTex;
     refs.shutterTopMat.needsUpdate = true;
@@ -456,33 +461,41 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
 
       const microGrainTex = createMicroGrainDataTexture();
 
+      const isM3 = Boolean(cur.skin.isMaterial);
       const chassisMat = new THREE.MeshStandardMaterial({
-        color: cur.skin.bodyBg,
-        roughness: cur.skin.isMetallic ? 0.32 : 0.56,
-        metalness: cur.skin.isMetallic ? 0.45 : 0.06,
+        color: isM3 ? (cur.skin.m3DeckCard ?? cur.skin.bodySurface) : cur.skin.bodyBg,
+        roughness: isM3 ? 0.72 : (cur.skin.isMetallic ? 0.32 : 0.56),
+        metalness: isM3 ? 0.02 : (cur.skin.isMetallic ? 0.45 : 0.06),
         bumpMap: microGrainTex,
-        bumpScale: 0.008,
+        bumpScale: isM3 ? 0.002 : 0.008,
       });
 
       const pocketMat = new THREE.MeshStandardMaterial({
         color: cur.skin.pocketDark,
-        roughness: 0.72,
+        roughness: 0.78,
         metalness: 0.04,
         bumpMap: microGrainTex,
-        bumpScale: 0.01,
+        bumpScale: isM3 ? 0.003 : 0.01,
       });
 
       const shutterBodyMat = new THREE.MeshStandardMaterial({
         color: cur.skin.shutterCore,
-        roughness: 0.26,
-        metalness: 0.14,
+        roughness: isM3 ? 0.36 : 0.26,
+        metalness: isM3 ? 0.06 : 0.14,
       });
 
-      const shutterTex = createCircleCapTexture('plus', cur.skin.shutterCore);
+      const shutterTex = isM3
+        ? createCircleCapTexture(
+            'plus',
+            cur.skin.shutterCore,
+            cur.skin.m3CreamText ?? '#1B1D13',
+            cur.skin.shutterRing,
+          )
+        : createCircleCapTexture('plus', cur.skin.shutterCore);
       const shutterTopMat = new THREE.MeshStandardMaterial({
         map: shutterTex,
-        roughness: 0.26,
-        metalness: 0.14,
+        roughness: isM3 ? 0.36 : 0.26,
+        metalness: isM3 ? 0.06 : 0.14,
       });
 
       const drumTex = createDrumLabelTexture(cur.skin.accent);
@@ -494,25 +507,29 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
 
       const wheelMat = new THREE.MeshStandardMaterial({
         color: cur.skin.wheelVertical,
-        metalness: 0.18,
-        roughness: 0.28,
+        metalness: isM3 ? 0.14 : 0.18,
+        roughness: isM3 ? 0.34 : 0.28,
       });
 
       const chassisGroup = new THREE.Group();
       scene.add(chassisGroup);
 
-      const plateShape = buildRoundedRectShape(PLATE_W, PLATE_H, 0.48);
-      plateShape.holes.push(buildRoundedRectHole(-2.42, 0.72, 1.24, 0.96, 0.22));
-      plateShape.holes.push(buildCircleHole(-2.42, -0.7, 0.56));
+      const plateShape = buildRoundedRectShape(PLATE_W, PLATE_H, isM3 ? 0.72 : 0.48);
+      if (isM3) {
+        plateShape.holes.push(buildRoundedRectHole(-2.42, 0, 1.32, 1.32, 0.34));
+      } else {
+        plateShape.holes.push(buildRoundedRectHole(-2.42, 0.72, 1.24, 0.96, 0.22));
+        plateShape.holes.push(buildCircleHole(-2.42, -0.7, 0.56));
+      }
       plateShape.holes.push(buildCircleHole(0, 0, 1.22));
-      plateShape.holes.push(buildRoundedRectHole(2.42, 0, 1.28, 2.48, 0.28));
+      plateShape.holes.push(buildRoundedRectHole(2.42, 0, 1.28, 2.48, isM3 ? 0.64 : 0.28));
 
       const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
         depth: 0.58,
-        curveSegments: 10,
+        curveSegments: isM3 ? 14 : 10,
         bevelEnabled: true,
-        bevelThickness: 0.09,
-        bevelSize: 0.07,
+        bevelThickness: isM3 ? 0.05 : 0.09,
+        bevelSize: isM3 ? 0.04 : 0.07,
         bevelSegments: 2,
       });
       plateGeo.translate(0, 0, -0.36);
@@ -521,22 +538,24 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
 
       const drumFloor = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.2, 0.18), pocketMat);
       drumFloor.position.set(-2.42, 0.72, -0.58);
+      drumFloor.visible = !isM3;
       chassisGroup.add(drumFloor);
 
       const galleryFloorMat = new THREE.MeshStandardMaterial({
-        color: 0x050608,
+        color: 0x0b0c07,
         roughness: 0.85,
         metalness: 0.05,
       });
-      const galleryFloor = new THREE.Mesh(new THREE.CircleGeometry(0.62, 32), galleryFloorMat);
-      galleryFloor.position.set(-2.42, -0.7, -0.2);
+      const galleryFloor = isM3
+        ? new THREE.Mesh(new THREE.BoxGeometry(1.38, 1.38, 0.16), galleryFloorMat)
+        : new THREE.Mesh(new THREE.CircleGeometry(0.62, 32), galleryFloorMat);
+      galleryFloor.position.set(-2.42, isM3 ? 0 : -0.7, -0.2);
       chassisGroup.add(galleryFloor);
 
-      const galleryHit = new THREE.Mesh(
-        new THREE.CircleGeometry(0.65, 20),
-        new THREE.MeshBasicMaterial({ visible: false }),
-      );
-      galleryHit.position.set(-2.42, -0.7, 0.32);
+      const galleryHit = isM3
+        ? new THREE.Mesh(new THREE.PlaneGeometry(1.36, 1.36), new THREE.MeshBasicMaterial({ visible: false }))
+        : new THREE.Mesh(new THREE.CircleGeometry(0.65, 20), new THREE.MeshBasicMaterial({ visible: false }));
+      galleryHit.position.set(-2.42, isM3 ? 0 : -0.7, 0.32);
       galleryHit.userData = { control: 'gallery' };
       chassisGroup.add(galleryHit);
 
@@ -548,7 +567,13 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
       rightFloor.position.set(2.42, 0, -0.8);
       chassisGroup.add(rightFloor);
 
-      const { group: btnShutter } = build3DCapCylinder(1.06, 0.42, shutterBodyMat, shutterTopMat, 0.11);
+      const { group: btnShutter } = build3DCapCylinder(
+        isM3 ? 1.12 : 1.06,
+        0.42,
+        shutterBodyMat,
+        shutterTopMat,
+        0.11,
+      );
       btnShutter.position.set(0, 0, 0.14);
       btnShutter.userData = { control: 'shutter' };
       chassisGroup.add(btnShutter);
@@ -556,6 +581,7 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
       const drumHolder = new THREE.Group();
       drumHolder.position.set(-2.42, 0.72, -0.22);
       drumHolder.userData = { control: 'drum' };
+      drumHolder.visible = !isM3;
       scene.add(drumHolder);
 
       const drumGeo = new THREE.CylinderGeometry(0.6, 0.6, 1.08, 40, 1);
@@ -577,7 +603,11 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
       pipGeo.rotateX(Math.PI / 2);
       const pipMesh = new THREE.Mesh(
         pipGeo,
-        new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.85, roughness: 0.2 }),
+        new THREE.MeshStandardMaterial({
+          color: isM3 ? cur.skin.wheelVertical : 0xffffff,
+          metalness: isM3 ? 0.1 : 0.85,
+          roughness: isM3 ? 0.35 : 0.2,
+        }),
       );
       pipMesh.position.set(2.42 - 1.28 / 2 - 0.22, 0, 0.29);
       chassisGroup.add(pipMesh);
@@ -886,8 +916,8 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
           onContextCreate={onContextCreate}
         />
 
-        {/* Live photo thumbnail projected cleanly inside the 3D beveled circular gallery socket */}
-        {galleryRect && latestThumb ? (
+        {/* Live photo thumbnail projected cleanly inside the 3D gallery socket */}
+        {galleryRect ? (
           <View
             pointerEvents="none"
             style={[
@@ -897,11 +927,15 @@ function BottomDeckImpl(props: ThreeBottomDeckProps) {
                 top: galleryRect.top,
                 width: galleryRect.size,
                 height: galleryRect.size,
-                borderRadius: galleryRect.size / 2,
+                borderRadius: skin.isMaterial ? galleryRect.size * 0.27 : galleryRect.size / 2,
+                borderWidth: skin.isMaterial ? 2.5 : 0,
+                borderColor: skin.isMaterial ? (skin.m3Cream ?? '#EAE3C7') : 'transparent',
               },
             ]}
           >
-            <Image source={{ uri: latestThumb }} style={styles.galleryImg} contentFit="cover" />
+            {latestThumb ? (
+              <Image source={{ uri: latestThumb }} style={styles.galleryImg} contentFit="cover" />
+            ) : null}
           </View>
         ) : null}
 

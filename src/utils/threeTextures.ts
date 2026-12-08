@@ -182,23 +182,37 @@ function drawGeometricGlyph(
 
 export type CircleCapKind = 'sliders' | 'A' | 'M' | 'plus';
 
-export function createCircleCapTexture(kind: CircleCapKind, bgHex: string): THREE.DataTexture {
+export function createCircleCapTexture(
+  kind: CircleCapKind,
+  bgHex: string,
+  fgHex = '#FFFFFF',
+  ringHex?: string,
+): THREE.DataTexture {
   const size = 256;
   return drawSurfaceToDataTexture(size, size, (canvas) => {
     const bgPaint = Skia.Paint();
     bgPaint.setColor(Skia.Color(bgHex));
     canvas.drawRect(Skia.XYWHRect(0, 0, size, size), bgPaint);
 
+    if (ringHex) {
+      const ringPaint = Skia.Paint();
+      ringPaint.setColor(Skia.Color(ringHex));
+      ringPaint.setStyle(PaintStyle.Stroke);
+      ringPaint.setStrokeWidth(7);
+      ringPaint.setAntiAlias(true);
+      canvas.drawCircle(128, 128, 106, ringPaint);
+    }
+
     const stroke = Skia.Paint();
-    stroke.setColor(Skia.Color('#FFFFFF'));
+    stroke.setColor(Skia.Color(fgHex));
     stroke.setStyle(PaintStyle.Stroke);
-    stroke.setStrokeWidth(kind === 'plus' ? 22 : 16);
+    stroke.setStrokeWidth(kind === 'plus' ? (ringHex ? 16 : 22) : 16);
     stroke.setStrokeCap(StrokeCap.Round);
     stroke.setStrokeJoin(StrokeJoin.Round);
     stroke.setAntiAlias(true);
 
     const fill = Skia.Paint();
-    fill.setColor(Skia.Color('#FFFFFF'));
+    fill.setColor(Skia.Color(fgHex));
     fill.setStyle(PaintStyle.Fill);
     fill.setAntiAlias(true);
 

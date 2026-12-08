@@ -304,10 +304,12 @@ function TopDeckImpl(props: ThreeTopDeckProps) {
     const refs = topEngines.get(deckId)?.glRefs;
     if (!refs) return;
 
+    const btnBg = skin.isMaterial ? (skin.m3TonalBtn ?? skin.bodyElevated) : skin.accent;
+    const btnFg = skin.isMaterial ? (skin.m3Cream ?? skin.textPrimary) : '#FFFFFF';
     refs.scene.background = new THREE.Color(skin.bodyBg);
-    refs.chassisMat.color.set(skin.bodyBg);
-    refs.chassisMat.metalness = skin.isMetallic ? 0.42 : 0.05;
-    refs.chassisMat.roughness = skin.isMetallic ? 0.34 : 0.6;
+    refs.chassisMat.color.set(skin.isMaterial ? (skin.m3DeckCard ?? skin.bodySurface) : skin.bodyBg);
+    refs.chassisMat.metalness = skin.isMaterial ? 0.02 : (skin.isMetallic ? 0.42 : 0.05);
+    refs.chassisMat.roughness = skin.isMaterial ? 0.72 : (skin.isMetallic ? 0.34 : 0.6);
     refs.chassisMat.needsUpdate = true;
 
     refs.pocketMat.color.set(skin.pocketDark);
@@ -322,9 +324,9 @@ function TopDeckImpl(props: ThreeTopDeckProps) {
     const prevSliders = refs.slidersTex;
     const prevA = refs.autoATex;
     const prevM = refs.autoMTex;
-    refs.slidersTex = createCircleCapTexture('sliders', skin.accent);
-    refs.autoATex = createCircleCapTexture('A', skin.accent);
-    refs.autoMTex = createCircleCapTexture('M', skin.accent);
+    refs.slidersTex = createCircleCapTexture('sliders', btnBg, btnFg);
+    refs.autoATex = createCircleCapTexture('A', btnBg, btnFg);
+    refs.autoMTex = createCircleCapTexture('M', btnBg, btnFg);
     refs.slidersTopMat.map = refs.slidersTex;
     refs.slidersTopMat.needsUpdate = true;
     const curManual = topEngines.get(deckId)?.props.isManual ?? false;
@@ -364,65 +366,80 @@ function TopDeckImpl(props: ThreeTopDeckProps) {
 
       const microGrainTex = createMicroGrainDataTexture();
 
+      const isM3 = Boolean(cur.skin.isMaterial);
+      const btnBgHex = isM3 ? (cur.skin.m3TonalBtn ?? cur.skin.bodyElevated) : cur.skin.accent;
+      const btnFgHex = isM3 ? (cur.skin.m3Cream ?? cur.skin.textPrimary) : '#FFFFFF';
+
       const chassisMat = new THREE.MeshStandardMaterial({
-        color: cur.skin.bodyBg,
-        roughness: cur.skin.isMetallic ? 0.32 : 0.56,
-        metalness: cur.skin.isMetallic ? 0.45 : 0.06,
+        color: isM3 ? (cur.skin.m3DeckCard ?? cur.skin.bodySurface) : cur.skin.bodyBg,
+        roughness: isM3 ? 0.72 : (cur.skin.isMetallic ? 0.32 : 0.56),
+        metalness: isM3 ? 0.02 : (cur.skin.isMetallic ? 0.45 : 0.06),
         bumpMap: microGrainTex,
-        bumpScale: 0.008,
+        bumpScale: isM3 ? 0.002 : 0.008,
       });
 
       const pocketMat = new THREE.MeshStandardMaterial({
         color: cur.skin.pocketDark,
-        roughness: 0.72,
+        roughness: 0.78,
         metalness: 0.04,
         bumpMap: microGrainTex,
-        bumpScale: 0.01,
+        bumpScale: isM3 ? 0.003 : 0.01,
       });
 
       const redBodyMat = new THREE.MeshStandardMaterial({
         color: cur.skin.accent,
-        roughness: 0.28,
-        metalness: 0.1,
+        roughness: isM3 ? 0.38 : 0.28,
+        metalness: isM3 ? 0.04 : 0.1,
       });
 
-      const slidersTex = createCircleCapTexture('sliders', cur.skin.accent);
-      const autoATex = createCircleCapTexture('A', cur.skin.accent);
-      const autoMTex = createCircleCapTexture('M', cur.skin.accent);
+      const capBodyMat = isM3
+        ? new THREE.MeshStandardMaterial({
+            color: btnBgHex,
+            roughness: 0.46,
+            metalness: 0.02,
+          })
+        : redBodyMat;
+
+      const slidersTex = createCircleCapTexture('sliders', btnBgHex, btnFgHex);
+      const autoATex = createCircleCapTexture('A', btnBgHex, btnFgHex);
+      const autoMTex = createCircleCapTexture('M', btnBgHex, btnFgHex);
 
       const slidersTopMat = new THREE.MeshStandardMaterial({
         map: slidersTex,
-        roughness: 0.28,
-        metalness: 0.1,
+        roughness: isM3 ? 0.46 : 0.28,
+        metalness: isM3 ? 0.02 : 0.1,
       });
 
       const autoTopMat = new THREE.MeshStandardMaterial({
         map: cur.isManual ? autoMTex : autoATex,
-        roughness: 0.28,
-        metalness: 0.1,
+        roughness: isM3 ? 0.46 : 0.28,
+        metalness: isM3 ? 0.02 : 0.1,
       });
 
       const wheelMat = new THREE.MeshStandardMaterial({
         color: cur.skin.wheelHorizontal,
-        metalness: 0.18,
-        roughness: 0.28,
+        metalness: isM3 ? 0.12 : 0.18,
+        roughness: isM3 ? 0.34 : 0.28,
       });
 
       const chassisGroup = new THREE.Group();
       scene.add(chassisGroup);
 
-      const plateShape = buildRoundedRectShape(PLATE_W, PLATE_H, 0.48);
-      plateShape.holes.push(buildRoundedRectHole(0, 0, 2.94, 1.66, 0.28));
+      const holeW = isM3 ? 2.52 : 2.94;
+      const holeH = isM3 ? 1.62 : 1.66;
+      const holeR = isM3 ? 0.78 : 0.28;
+      const plateShape = buildRoundedRectShape(PLATE_W, PLATE_H, isM3 ? 0.72 : 0.48);
+      plateShape.holes.push(buildRoundedRectHole(0, 0, holeW, holeH, holeR));
       plateShape.holes.push(buildCircleHole(-2.42, 0.64, 0.54));
       plateShape.holes.push(buildCircleHole(-2.42, -0.64, 0.54));
       plateShape.holes.push(buildRoundedRectHole(2.42, 0, 1.08, 2.24, 0.54));
 
       const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
         depth: 0.56,
-        curveSegments: 10,
+        curveSegments: isM3 ? 14 : 10,
         bevelEnabled: true,
-        bevelThickness: 0.09,
-        bevelSize: 0.07,
+        bevelThickness: isM3 ? 0.05 : 0.09,
+        bevelSize: isM3 ? 0.04 : 0.07,
         bevelSegments: 2,
       });
       plateGeo.translate(0, 0, -0.35);
@@ -441,12 +458,12 @@ function TopDeckImpl(props: ThreeTopDeckProps) {
       rightFloor.position.set(2.42, 0, -0.18);
       chassisGroup.add(rightFloor);
 
-      const { group: btnSliders } = build3DCapCylinder(0.45, 0.34, redBodyMat, slidersTopMat, 0.075);
+      const { group: btnSliders } = build3DCapCylinder(0.45, 0.34, capBodyMat, slidersTopMat, 0.075);
       btnSliders.position.set(-2.42, 0.64, 0.14);
       btnSliders.userData = { control: 'sliders' };
       chassisGroup.add(btnSliders);
 
-      const { group: btnAuto } = build3DCapCylinder(0.45, 0.34, redBodyMat, autoTopMat, 0.075);
+      const { group: btnAuto } = build3DCapCylinder(0.45, 0.34, capBodyMat, autoTopMat, 0.075);
       btnAuto.position.set(-2.42, -0.64, 0.14);
       btnAuto.userData = { control: 'auto' };
       chassisGroup.add(btnAuto);
@@ -468,17 +485,21 @@ function TopDeckImpl(props: ThreeTopDeckProps) {
       pipGeo.rotateX(Math.PI / 2);
       const pipMesh = new THREE.Mesh(
         pipGeo,
-        new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.85, roughness: 0.2 }),
+        new THREE.MeshStandardMaterial({
+          color: isM3 ? cur.skin.wheelHorizontal : 0xffffff,
+          metalness: isM3 ? 0.1 : 0.85,
+          roughness: isM3 ? 0.35 : 0.2,
+        }),
       );
-      pipMesh.position.set(0, 1.66 / 2 + 0.27, 0.29);
+      pipMesh.position.set(0, holeH / 2 + 0.27, 0.29);
       chassisGroup.add(pipMesh);
 
       const wheelHolder = new THREE.Group();
-      wheelHolder.position.set(0, 0, -0.56);
+      wheelHolder.position.set(0, 0, isM3 ? -0.52 : -0.56);
       wheelHolder.userData = { control: 'wheel' };
       scene.add(wheelHolder);
 
-      const gearGeo = buildCrispGearGeometry(1.18, 1.44, TEETH, 0.054);
+      const gearGeo = buildCrispGearGeometry(isM3 ? 1.22 : 1.18, isM3 ? 1.50 : 1.44, TEETH, 0.054);
       const wheelMesh = new THREE.Mesh(gearGeo, wheelMat);
       wheelMesh.rotation.set(Math.PI / 2, 0, 0);
       wheelHolder.add(wheelMesh);

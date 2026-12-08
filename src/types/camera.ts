@@ -89,6 +89,12 @@ export interface CameraSkin {
   wheelVerticalDark: string;
   pocketDark: string;
   pocketHighlight: string;
+  isMaterial?: boolean;
+  m3DeckCard?: string;
+  m3TonalBtn?: string;
+  m3PillLime?: string;
+  m3Cream?: string;
+  m3CreamText?: string;
 }
 
 export interface LutPreset {

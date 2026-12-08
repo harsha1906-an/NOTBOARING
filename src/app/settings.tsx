@@ -173,10 +173,52 @@ export default function SettingsScreen() {
             </View>
           </View>
 
-          {/* CAMERA SKINS / COLORWAYS */}
-          <Text style={[styles.sectionLabel, { color: skin.textMuted }]}>3D CHASSIS SKINS</Text>
+          {/* MATERIAL UI 3 THEMES */}
+          <Text style={[styles.sectionLabel, { color: skin.textMuted }]}>
+            MATERIAL UI 3 THEMES (CORAL & OLIVE)
+          </Text>
           <View style={styles.skinsGrid}>
-            {CAMERA_SKINS.map((item) => {
+            {CAMERA_SKINS.filter((item) => item.isMaterial).map((item) => {
+              const selected = item.id === skin.id;
+              return (
+                <Pressable
+                  key={item.id}
+                  onPress={() => {
+                    haptics.mediumImpact();
+                    updateSettings({ skinId: item.id });
+                  }}
+                  style={[
+                    styles.skinCard,
+                    {
+                      backgroundColor: item.bodySurface,
+                      borderColor: selected ? item.m3PillLime ?? item.accent : item.bodyBevelLight,
+                      borderWidth: selected ? 2.5 : 1,
+                      borderRadius: 22,
+                    },
+                  ]}
+                >
+                  <View style={styles.skinSwatchRow}>
+                    <View style={[styles.swatch, { backgroundColor: item.bodyBg }]} />
+                    <View style={[styles.swatch, { backgroundColor: item.m3Cream ?? item.wheelHorizontal }]} />
+                    <View style={[styles.swatch, { backgroundColor: item.accent }]} />
+                    <View style={[styles.swatch, { backgroundColor: item.wheelVertical }]} />
+                    {selected ? <Check size={14} color={item.m3PillLime ?? item.accent} /> : null}
+                  </View>
+                  <Text style={[styles.skinName, { color: item.textPrimary }]} numberOfLines={1}>
+                    {item.name}
+                  </Text>
+                  <Text style={[styles.skinTag, { color: item.textMuted }]} numberOfLines={2}>
+                    {item.tagline}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          {/* CLASSIC CAMERA SKINS / COLORWAYS */}
+          <Text style={[styles.sectionLabel, { color: skin.textMuted }]}>CLASSIC 3D HARDWARE SKINS</Text>
+          <View style={styles.skinsGrid}>
+            {CAMERA_SKINS.filter((item) => !item.isMaterial).map((item) => {
               const selected = item.id === skin.id;
               return (
                 <Pressable

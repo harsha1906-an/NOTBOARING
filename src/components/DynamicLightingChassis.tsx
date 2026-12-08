@@ -115,18 +115,20 @@ export function DynamicLightingChassis({
   return (
     <ChassisLightContext.Provider value={lightVecSV}>
       <View style={[styles.container, { backgroundColor: skin.bodyBg }]}>
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.specularSheen,
-            {
-              backgroundColor: skin.isMetallic
-                ? 'rgba(255,255,255,0.16)'
-                : 'rgba(255,255,255,0.045)',
-            },
-            sheenStyle,
-          ]}
-        />
+        {!skin.isMaterial ? (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.specularSheen,
+              {
+                backgroundColor: skin.isMetallic
+                  ? 'rgba(255,255,255,0.16)'
+                  : 'rgba(255,255,255,0.045)',
+              },
+              sheenStyle,
+            ]}
+          />
+        ) : null}
         {children}
       </View>
     </ChassisLightContext.Provider>
